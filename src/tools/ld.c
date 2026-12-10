@@ -69,6 +69,7 @@ unsigned short high_pos;        /* data-only objects parked after bss */
 unsigned short total_text;
 unsigned short total_data;
 unsigned short total_bss;
+unsigned short placed_bss;      /* a placed object's bss: in the header, not the file */
 
 /*
  * symbol table entry
@@ -1983,19 +1984,15 @@ pass1_layout()
     /*
      * Now that data_base is fixed, resolve the placed objects' data and
      * bss offsets and widen the totals so the segments span them.  A
-     * placed object's bss rides just after its own data; refusing it
-     * here is honest rather than silently placing it wrong.
+     * placed object's bss rides just after its own data, in the gap the
+     * -r link left at the object's own address rather than in the bss
+     * segment the packed objects built.
      */
     for (obj = objects; obj; obj = obj->next) {
         unsigned short end;
 
         if (!obj->placed)
             continue;
-        if (obj->bss_size != 0) {
-            fprintf(stderr, "ld: placed object %s has bss (unsupported)\n",
-                    obj->name);
-            exit(1);
-        }
         obj->data_off = obj->hdr_data_off - data_base;
         obj->bss_off = obj->data_off + obj->data_size;
 
@@ -2013,6 +2010,25 @@ pass1_layout()
             if (end > total_data)
                 total_data = end;
         }
+    }
+
+    /*
+     * A placed object's bss is not in the file.  copy_segment never
+     * writes bss, and the resident bss is folded into the data stream
+     * on purpose (see the header write below), but folding this one
+     * would put its zeros back in front of the loader, which is the
+     * whole thing the placed object's bss is there to avoid.  It rides
+     * just after its own data instead, and the header reports it so
+     * whoever clears bss knows where it is.
+     */
+    for (obj = objects; obj; obj = obj->next) {
+        unsigned short bend;
+
+        if (!obj->placed)
+            continue;
+        bend = obj->data_off + obj->data_size + obj->bss_size;
+        if (bend > total_data && bend - total_data > placed_bss)
+            placed_bss = bend - total_data;
     }
 
     /* find linker-defined symbols and save original offsets BEFORE resolution */
@@ -2855,9 +2871,14 @@ pass2_output()
          * nails down what is in the file, so a separate bss stays GROW
          * and is swept up (and clobbered) by the first sbrk that moves
          * the grow segment.
+         *
+         * A placed object's bss is the exception, and is what the bss
+         * word reports: its bytes are deliberately not in the file, so
+         * the data length stops at the placed data's end and the field
+         * says how much bss follows it.
          */
         write_word(data_extent);
-        write_word(0);
+        write_word(placed_bss);
     }
     write_word(0);              /* heap */
     write_word(text_base);      /* text offset */

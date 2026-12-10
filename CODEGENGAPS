@@ -922,3 +922,46 @@ The common thread: every one of these is a `long` the compiler must
 keep in two 16-bit halves, and c1 loses one half.  When a long is
 involved, trust only the literal, the int-narrowed read, the
 unsigned-widened pack, and an if/else compare until this entry closes.
+
+24. WRONG CODE: a bare INDEX on the left of a binary operator  [FIXED]
+----------------------------------------------------------------------
+FIXED 2026-09-24.  Not a rule and not pass1: the fixup at
+children_end in lower.c, the one that forms the address of a
+subscript on the LEFT of a MINUS.  It now covers AND, OR, XOR, both
+shifts, * (STAR), / and % as well, and takes a constant right operand
+without asking whether it is in a register.
+
+A local array's name is its address, and it reaches c1 as a bare
+INDEX.  PLUS folds (I,N) into an INDEX of its own and a comparison
+forms the address through NR_ADDR, so both of those worked; nothing
+else had an (I,x) rule and nothing else had a fixup either.  Where
+the operator stood alone the refusal was loud - "1 expression(s) that
+no rule could build code for" - but where the expression was being
+STORED there was no diagnostic at all and the store was dropped: the
+value the tree had left in hl at that point was the low byte of the
+destination ADDRESS, and that is what got stored.
+
+That is what the kernel hit, and it cost a filesystem.  getsb() moves
+each device's superblock into a low-memory slot and repoints the
+buffer at it:
+
+	b->xmem = (UINT8)((UINT)f->data >> 12);
+
+f->data is an array MEMBER of the slot, so the left operand is a bare
+INDEX; the operator is RSHIFT, which had no fixup; and the whole thing
+is a store.  Every buffer that came through here was given an xmem of
+0x6c - the low byte of &b->xmem, 0xcf6c - so bwin() mapped the buffer
+window to segment 0x6c, the DMA walked uninitialized RAM, and the 512
+bytes it wrote back to disk landed on fs block 1, the superblock.
+
+The discriminator is the array: a scalar pointer member still
+compiles, because a load through it reduces to D(I) long before
+this.
+
+	gaps/idxlbinop.c.  f() is the silent one and the kernel's shape;
+	g() covers the rest of the family at one store each.  Both are
+	ascii; before the fix f() stored 0x6c and g() refused.
+
+Workaround the port used first: put the pointer in a local or a
+scalar member before operating on it - which is what made the two
+halves of this so hard to see as one bug.
