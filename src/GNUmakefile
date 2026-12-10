@@ -74,13 +74,12 @@ MXDIRS = cpp pass1 pass2 peep tools
 micronix: all
 	@for d in $(MXDIRS); do $(SUBMAKE) -C $$d mx-install || exit 1; done
 
-# The same four as CP/M .com images, into destcpm/bin.  All four fit a
-# 62K TPA: pass2's table is the compact form and pass1's ledgers are
-# sized for the CP/M image.  "TPA=0xf900 make selfhost" is the gate -
-# it compiles the whole compiler source with these images and compares
-# every .x/.ast/.dat/.s against the host.  tools has no com build yet,
-# so this list is the four passes and not MXDIRS.
-COMDIRS = cpp pass1 pass2 peep
+# The CP/M distribution: the four passes and the three tools, all as
+# .com images in destcpm/bin.  Everything fits a 62K TPA: pass2's table
+# is the compact form and pass1's ledgers are sized for the CP/M image.
+# "TPA=0xf900 make selfhost" is the pass gate; the whole compiler,
+# driver and tools are built by src/cpm3/selfbuild.py.
+COMDIRS = cpp pass1 pass2 peep tools
 cpm: all
 	@for d in $(COMDIRS); do $(SUBMAKE) -C $$d com-install || exit 1; done
 

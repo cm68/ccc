@@ -317,7 +317,7 @@ com-ccc:
 	cd $(COMDIR) && $(CCC) -m cpm -S -o ld.com ld.o wsobj.o \
 		-L$(CPMDIR)/lib -lccc > /dev/null
 	cd $(COMDIR) && $(CCC) -m cpm -O -c -DCCC -DCPM -i$(CPMDIR)/include \
-		-I.. -I../../include ../ccc_cpm.c -o ccc.o
+		-I.. -I../../include ../ccc.c -o ccc.o
 	cd $(COMDIR) && $(CCC) -m cpm -S -o ccc.com ccc.o \
 		-L$(CPMDIR)/lib -lccc > /dev/null
 	@echo "asz.com: `wc -c < $(COMDIR)/asz.com` bytes"

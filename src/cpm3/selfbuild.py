@@ -47,7 +47,7 @@ COMPS = [
     ("asz", "tools", ["asm.c", "asmz80.c", "asz.c", "wsobj.c"], [],
      ["LIBCCC.A", "LIBCPM.A"]),
     ("ld", "tools", ["ld.c", "wsobj.c"], [], ["LIBCCC.A", "LIBCPM.A"]),
-    ("ccc", "tools", ["ccc_cpm.c"], [], ["LIBCCC.A", "LIBCPM.A"]),
+    ("ccc", "tools", ["ccc.c"], [], ["LIBCCC.A", "LIBCPM.A"]),
 ]
 
 def make_dist(work):
