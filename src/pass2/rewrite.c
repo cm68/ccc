@@ -65,10 +65,10 @@ dumphits(void)
 	 *
 	 * Printed from the rule itself, this cannot drift.
 	 */
-	for (i = 0; rules[i].op && i < MAXRULES; i++)
+	for (i = 0; i < nrules; i++)
 		fprintf(f, "%d\t%lu\top=%d lop=%d rop=%d sub=%d sfx=%d%s\n",
-		    i, rulehits[i], rules[i].op, rules[i].lop, rules[i].rop,
-		    rules[i].subop, rules[i].sfx,
+		    i, rulehits[i], ruleop[i], RLOP(&rules[i]), rules[i].rop,
+		    RSUBOP(&rules[i]), rules[i].sfx,
 		    rules[i].asmtpl ? "" : " (transform)");
 	fclose(f);
 }
@@ -621,7 +621,7 @@ pmatch(struct rule *rp, Expr *e)
 	unsigned char d;
 	Expr *k;
 
-	if (!pnode(rp->op, SFX_W(rp->sfx), e))
+	if (!pnode(e->op, SFX_W(rp->sfx), e))
 		return 0;
 	d = SFX_D(rp->sfx);
 	if (d) {
@@ -646,13 +646,13 @@ pmatch(struct rule *rp, Expr *e)
 	 * number.  Transforms (a null template) still match: they
 	 * rebuild the tree and the result is matched again.
 	 */
-	if (rp->op == ASSIGN && e->dest == DEST_VALUE &&
-	    rp->destval == 0 && rp->asmtpl != NULL)
+	if (e->op == ASSIGN && e->dest == DEST_VALUE &&
+	    RDEST(rp) == 0 && rp->asmtpl != NULL)
 		return 0;
-	if (!rp->lop)
+	if (!RLOP(rp))
 		return 1;
 	k = e ? e->left : (Expr *)0;
-	if (!pnode(rp->lop, SFX_LW(rp->sfx), k))
+	if (!pnode(RLOP(rp), SFX_LW(rp->sfx), k))
 		return 0;
 	if (RP_LLOP(rp) && !pnode(RP_LLOP(rp), 0, k ? k->left : (Expr *)0))
 		return 0;
@@ -1010,6 +1010,27 @@ ccflag(unsigned char op, int signed_)
 }
 
 /*
+ * The replacement op for a rule whose rule's rep is not its op.  Only
+ * REPALT rules call this, and repalt[] is sorted by rule index, so the
+ * lookup is a binary search over the few exceptions.
+ */
+static unsigned char
+repof(unsigned short idx)
+{
+	unsigned char lo = 0, hi = repaltn;
+
+	while (lo < hi) {
+		unsigned char mid = (unsigned char)((lo + hi) >> 1);
+
+		if (repalt[mid].idx < idx)
+			lo = (unsigned char)(mid + 1);
+		else
+			hi = mid;
+	}
+	return repalt[lo].rep;
+}
+
+/*
  * Try to apply a rule
  */
 Expr *
@@ -1033,8 +1054,8 @@ tryrule(struct rule *rp, Expr *e)
 	 * which used to reload src->u.var.reg from memory.  RF_IXIY is
 	 * the one that accepts two, and stays written out.
 	 */
-	if (rp->flags & RF_REG) {
-		unsigned char want = rp->flags & RF_REG;
+	if (RFLAGS(rp) & RF_REG) {
+		unsigned char want = RFLAGS(rp) & RF_REG;
 		char have;
 
 		src = getpath(e, RP_D(rp));
@@ -1049,7 +1070,7 @@ tryrule(struct rule *rp, Expr *e)
 	}
 
 	/* Sign-bit tests are only valid on a signed operand */
-	if ((rp->flags & RF_SIGNL) && (!e->left || !ISSIGNED(e->left->width)))
+	if ((RFLAGS(rp) & RF_SIGNL) && (!e->left || !ISSIGNED(e->left->width)))
 		return NULL;
 
 	/*
@@ -1057,17 +1078,18 @@ tryrule(struct rule *rp, Expr *e)
 	 * heading for E as the right operand of a binary op, rather than
 	 * for A as the left.
 	 */
-	if ((rp->flags & RF_TDE) && e->tgt != R_DE)
+	if ((RFLAGS(rp) & RF_TDE) && e->tgt != R_DE)
 		return NULL;
 
 #ifdef DEBUG
 	if (VERBOSE(V_RULES))
 		fprintf(stderr, "rewrite: rule %d (op=%d) -> %c\n",
-		    (int)(rp - rules), rp->op, rp->rep);
+		    (int)(rp - rules), e->op,
+		    (rp->paths & REPALT) ? repof((unsigned short)(rp - rules)) : e->op);
 #endif
 
 	oldop = e->op;
-	newop = rp->rep;
+	newop = (rp->paths & REPALT) ? repof((unsigned short)(rp - rules)) : e->op;
 	changed = 0;
 
 	/* Get replacement children */
@@ -1075,7 +1097,7 @@ tryrule(struct rule *rp, Expr *e)
 	rc = RP_R(rp) ? getpath(e, RP_R(rp)) : NULL;
 
 	/* Handle NEQ -> BANG(EQ) - caller must rewrite result */
-	if (rp->flags & RF_NOTEQ) {
+	if (RFLAGS(rp) & RF_NOTEQ) {
 		Expr *eq = mkbinary(EQ, e->width, e->left, e->right);
 		eq->dest = e->dest;
 		e->op = BANG;
@@ -1286,7 +1308,7 @@ tryrule(struct rule *rp, Expr *e)
 	}
 
 	/* Transform POW2 to shift amount */
-	if ((rp->flags & RF_POW2) && e->right->op == NUMBER) {
+	if ((RFLAGS(rp) & RF_POW2) && e->right->op == NUMBER) {
 		shift = ispow2(e->right->u.val);
 		if (shift > 0) {
 			e->right->u.val = shift;
@@ -1295,7 +1317,7 @@ tryrule(struct rule *rp, Expr *e)
 	}
 
 	/* Increment constant by 1 (for GT->GE, LE->LT transforms) */
-	if ((rp->flags & RF_INC1) && e->right->op == NUMBER) {
+	if ((RFLAGS(rp) & RF_INC1) && e->right->op == NUMBER) {
 		e->right->u.val++;
 		changed = 1;
 	}
@@ -1305,7 +1327,7 @@ tryrule(struct rule *rp, Expr *e)
 		unsigned char dest;
 		emitasm(rp->asmtpl, e);
 		/* Use rule's destval, or target register if destval is 0 */
-		dest = rp->destval ? rp->destval : e->tgt;
+		dest = RDEST(rp) ? RDEST(rp) : e->tgt;
 		/*
 		 * A rule serving a whole family says F_CC and the operator
 		 * says which flag.  The subtraction is the same for all
@@ -1317,7 +1339,7 @@ tryrule(struct rule *rp, Expr *e)
 		 * it by the template.
 		 */
 		if (dest == F_CC)
-			dest = ccflag(oldop, (rp->flags & RF_SIGNL) != 0);
+			dest = ccflag(oldop, (RFLAGS(rp) & RF_SIGNL) != 0);
 		n = mkcode(e->width, dest);
 		n->dest = e->dest;
 		freeexpr(e);
@@ -1580,6 +1602,7 @@ step(Expr *e)
 	struct rule *rp;
 	Expr *n;
 	unsigned short first;
+	unsigned char slot, cnt;
 
 	if (!e) return NULL;
 
@@ -1763,11 +1786,19 @@ no_regconv:
 	 * INBC, and each of those used to walk the whole table to learn
 	 * there was nothing for it.  Now it is one failed subscript.
 	 */
-	first = ruleidx[e->op];
-	if (first == NORULE)
+	if (e->op < OPMAP_LO)
+		slot = ruleord_lo[e->op];
+	else if (e->op >= OPMAP_BASE &&
+	    e->op < OPMAP_BASE + OPMAP_HI)
+		slot = ruleord_hi[e->op - OPMAP_BASE];
+	else
 		return NULL;
+	if (!slot)
+		return NULL;
+	first = rulestart[slot - 1];
+	cnt = rulecount[slot - 1];
 
-	for (rp = &rules[first]; rp->op == e->op; rp++) {
+	for (rp = &rules[first]; cnt; cnt--, rp++) {
 		n = tryrule(rp, e);
 		if (n) {
 #ifdef DEBUG

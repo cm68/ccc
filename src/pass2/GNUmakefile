@@ -93,8 +93,12 @@ dbgtags.c debug.h: ./makedebug.sh $(SOURCES)
 # on rather than arrive at it: the index is a function of the table,
 # and that is the edge worth writing down.
 #
-mkruleidx: mkruleidx.c rules.o $(HEADERS)
-	$(CC) $(CFLAGS) -I. -I../ccclib -o mkruleidx mkruleidx.c rules.o
+# mkruleidx is the one translation unit that sees the root op and
+# replacement op in struct rule.  rules.c is compiled beside it with
+# -DRULEGEN so both agree on the table's stride; linking the pass's
+# rules.o would walk the compact table at the wrong width.
+mkruleidx: mkruleidx.c rules.c $(HEADERS)
+	$(CC) $(CFLAGS) -DRULEGEN -I. -I../ccclib -o mkruleidx mkruleidx.c rules.c
 
 ruleidx.c: mkruleidx rules.c
 	./mkruleidx > ruleidx.c || (rm -f ruleidx.c; exit 1)
