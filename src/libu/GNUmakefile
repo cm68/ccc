@@ -20,9 +20,13 @@ SRCS = access.s alarm.s _break.s chdir.s chmod.s chown.s close.s \
 	getpid.s getuid.s gtty.s kill.s link.s mknod.s mount.s nice.s open.s \
 	pause.s perror.s pipe.s read.s seekraw.s setuid.s _signal.s sleep.s stat.s \
 	stime.s sbrk.s stty.s sync.s time.s umount.s unlink.s wait.s \
-	write.s
+	write.s fputc.s fgetc.s
 
-CSRCS = signal.c lseek.c seek.c rename.c
+CSRCS = signal.c lseek.c seek.c rename.c \
+	cleanup.c fclose.c fflush.c filbuf.c flsbuf.c puts.c \
+	fopen.c fread.c freopen.c fwrite.c setbuf.c gets.c ungetc.c \
+	buf.c rewind.c fseek.c ftell.c \
+	fprintf.c printf.c putchar.c fscanf.c scanf.c
 
 # One build area, ccc/, holding the runtime this compiler built.
 # There was a zc3/ area beside it once, the same sources built by

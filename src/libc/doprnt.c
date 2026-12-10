@@ -3,20 +3,24 @@
  *
  */
 
-#include	<stdio.h>
+#include	<types.h>
 #include	<ctype.h>
 
 static uchar	ival;
 static char *	x;
-static FILE *	ffile;
+static void	(*emit)(int);
 extern int	atoi(char *);
 extern int	strlen(char *);
 
-static
+
+/* prototypes for functions defined below */
+int _fnum(char *, char, unsigned char, unsigned char, void (*)(int));
+int _pnum(unsigned long, char, char, unsigned char, unsigned char, void (*)(int));
+static void
 pputc(c)
 int	c;
 {
-	putc(c, ffile);
+	(*emit)(c);
 }
 
 static char *
@@ -43,19 +47,18 @@ register char *	cp;
 #define FLTSIZE 4
 #endif
 
-_doprnt(file, f, a)
-FILE *	file;
+_doprnt(emitfn, f, a)
+void	(*emitfn)(int);
 register char *		f;
 int *		a;
 {
 	char	c, prec;
 	uchar	fill, left, plus;
-	uchar	i;
+	int	i;
 	uchar	base, width, sign, len;
 	uchar	ftype;
-	extern	short _pnum(), _fnum();
 
-	ffile = file;
+	emit = emitfn;
 	while(c = *f++)
 		if(c != '%')
 			pputc(c);

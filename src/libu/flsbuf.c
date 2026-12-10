@@ -4,9 +4,7 @@
  */
 
 #include	<stdio.h>
-
-extern int	write(int, void *, int);
-extern long	lseek(int, long, int);
+#include <unistd.h>
 
 _flsbuf(c, f)
 register FILE *	f;
