@@ -25,7 +25,11 @@ typedef unsigned long dword;
 #define MAXSYMLEN 32           // maximum symbol/identifier length
 #define PSIZE 80               // max string containing bitdefs
 #define MAXBITS 32             // maximum size of bitfield
+#ifdef CPM
+#define MAX_COUNTS 128         // pre-computed counts for streaming AST
+#else
 #define MAX_COUNTS 256         // pre-computed counts for streaming AST
+#endif
 #define MAXDIM 6               // dimensions in one array declarator
 
 #endif

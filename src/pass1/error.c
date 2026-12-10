@@ -29,7 +29,11 @@ extern char *filename;
 int error;
 int exitCode = 0;  /* Global exit code: 0=success, 1=errors occurred */
 
+#ifdef CPM
+static char errbuf[80];
+#else
 static char errbuf[128];
+#endif
 
 void
 gripe(error_t errcode)

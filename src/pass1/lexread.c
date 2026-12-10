@@ -58,11 +58,19 @@ char strbuf[STRBUFSIZE];
 /* Globals for error reporting */
 char *filename;
 int lineno = 0;
+#ifdef CPM
+static char filenameBuf[48];
+#else
 static char filenameBuf[256];
+#endif
 
 /* Input buffer */
 static int lexFd = -1;
+#ifdef CPM
+static unsigned char lexBuf[96];
+#else
 static unsigned char lexBuf[512];
+#endif
 static int lexPos = 0;
 static int lexValid = 0;
 /*

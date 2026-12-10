@@ -210,7 +210,11 @@ process(char *f, char *o1, char *o2)
  *   - Prints to stderr
  *   - Exits with status 1
  */
+#ifdef CPM
+static char usagebuf[48];
+#else
 static char usagebuf[80];
+#endif
 
 void
 usage(char *complaint)

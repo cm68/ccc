@@ -48,7 +48,11 @@ unsigned char swEmitDepth = 0;              /* emit stack depth */
  * or c1 is 66.  512 leaves it seven times the room it has ever
  * needed and costs 64 bytes.  Overflow is fatal(ER_S_IF).
  */
+#ifdef CPM
+#define MAX_IFS 384
+#else
 #define MAX_IFS 512
+#endif
 unsigned char ifHasElse[MAX_IFS / 8]; /* bit N set: if #N has else */
 unsigned short ifCount = 0;          /* phase 1: count of if statements */
 unsigned short ifEmitIdx = 0;        /* phase 2: next if to emit */

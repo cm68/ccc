@@ -226,7 +226,11 @@ void addDefault(unsigned char stmt_cnt) {
  * The indices are shorts now: unsigned char ones would have wrapped at
  * 256 and desynchronised in exactly the same silent way.
  */
+#ifdef CPM
+#define MAX_FUNCCNTS 64		/* the largest source here has 46 */
+#else
 #define MAX_FUNCCNTS 128	/* the largest source here has 46 */
+#endif
 static unsigned char funcCnts[MAX_FUNCCNTS];  /* stmt counts for functions */
 static unsigned short funcCntTop = 0;   /* write pointer (phase 1) */
 static unsigned short funcCntIdx = 0;   /* read pointer (phase 2) */
@@ -258,13 +262,21 @@ static unsigned short funcCntIdx = 0;   /* read pointer (phase 2) */
  * sizing to a measured maximum with room over it is safe, and 256 is
  * three times the largest thing ever seen here.
  */
+#ifdef CPM
+#define MAX_BLKCNTS 96
+#else
 #define MAX_BLKCNTS 256
+#endif
 static unsigned char blkCnts[MAX_BLKCNTS];
 static unsigned short blkCntTop = 0;     /* next entry ID to assign (phase 1) */
 static unsigned short blkCntIdx = 0;     /* current read index (phase 2) */
 
 /* Stack of entry IDs for active blocks (to know where to store count on exit) */
+#ifdef CPM
+#define MAX_BLK_DEPTH 16
+#else
 #define MAX_BLK_DEPTH 32
+#endif
 static unsigned short blkIdStack[MAX_BLK_DEPTH];
 static unsigned char blkIdSp = 0;  /* stack pointer */
 
