@@ -613,10 +613,18 @@ main(int argc, char **argv)
 	 * The host's stdio has no such mode and no such flag.
 	 */
 	/*
-	 * _IOBINARY is gone: nothing ever tested it, and its bit is
-	 * _IORW now - setting it here would tell fseek these streams
-	 * were read-write when they are not.
+	 * _IOBINARY is gone from the Micronix header: nothing ever
+	 * tested it, and its bit is _IORW now.  CP/M's header still
+	 * has it, and CP/M's stdio still has the text translation it
+	 * guards.  The assembler this feeds is a text assembler, but
+	 * the pipeline's .s is LF-only and the peep is a byte rewrite:
+	 * let the bytes through untouched and let the assembler's own
+	 * fgets see the LF.
 	 */
+#ifdef CPM
+	in->_flag |= _IOBINARY;
+	out->_flag |= _IOBINARY;
+#endif
 #endif
 
 	/*

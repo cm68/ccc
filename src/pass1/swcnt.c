@@ -263,7 +263,7 @@ static unsigned short funcCntIdx = 0;   /* read pointer (phase 2) */
  * three times the largest thing ever seen here.
  */
 #ifdef CPM
-#define MAX_BLKCNTS 96
+#define MAX_BLKCNTS 192
 #else
 #define MAX_BLKCNTS 256
 #endif
