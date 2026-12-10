@@ -73,14 +73,22 @@ extern uchar _setup;
 #define	ferror(p)	(((p)->_flag&_IOERR)!=0)
 #define	fileno(p)	((uchar)p->_file)
 
-extern FILE *stdin;
-extern FILE *stdout;
-extern FILE *stderr;
+/*
+ * stdin, stdout and stderr are macros, the way v7 spells them: a
+ * pointer to the slot in _iob.  That is what lets a static initializer
+ * write "FILE *f = stdout;" and get the address _iob[1], not a load of
+ * a variable - the Whitesmith spelling (extern FILE *stdout) made that
+ * initializer read a variable ccc has no relocation for, and every such
+ * program came out with a null stream.
+ */
+#define	stdin	(&_iob[0])
+#define	stdout	(&_iob[1])
+#define	stderr	(&_iob[2])
 
-FILE *		fopen();
-FILE *		freopen();
-FILE *		fdopen();
-long		ftell();
+FILE *		fopen(char *, char *);
+FILE *		freopen(char *, char *, FILE *);
+FILE *		fdopen(int, char *);
+long		ftell(FILE *);
 /*
  * A prototype, and it has to be one: fseek takes a long, and almost
  * every caller in the tree writes fseek(fp, 0, SEEK_SET) with a plain
@@ -93,9 +101,10 @@ long		ftell();
  * copy it into the object, and copied nothing.
  */
 int		fseek(FILE *, long, int);
-char *		fgets();
-char *		_bufallo();
-int _flsbuf();
+char *		fgets(char *, int, FILE *);
+char *		_bufallo(void);
+int		_buffree(char *);
+int _flsbuf(unsigned char, FILE *);
 /*
  * int, not char: both return the character read or written, or EOF,
  * which is -1 - a value a char cannot hold apart from a data byte of
@@ -103,10 +112,27 @@ int _flsbuf();
  * char spelling made every "!= EOF" test depend on the sign-extension
  * of a truncated return.
  */
-int fgetc();
-int fputc();
+int fgetc(FILE *);
+int fputc(int, FILE *);
+/*
+ * These five had no declaration here at all, and perror none
+ * anywhere: ccc warns "call without parameter types" at every call
+ * that has no prototype in view.  The types are the bodies' own.
+ */
+int fclose(FILE *);
+int fflush(FILE *);
+int fputs(char *, FILE *);
+int puts(char *);
+int fread(void *, unsigned, unsigned, FILE *);
+int fwrite(void *, unsigned, unsigned, FILE *);
+int ungetc(int, FILE *);
+int setbuf(FILE *, char *);
+void perror(char *);
 int printf(char *, ...);
 int fprintf(FILE *, char *, ...);
 int sprintf(char *, char *, ...);
+int scanf(char *, ...);
+int fscanf(FILE *, char *, ...);
+int sscanf(char *, char *, ...);
 
 /* vim: set tabstop=4 shiftwidth=4 noexpandtab: */

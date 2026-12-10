@@ -190,6 +190,8 @@ usage(void)
     printf("  -I<dir>        Include directory\n");
     printf("  -i<dir>        System include directory (default /usr/include)\n");
     printf("  -m <system>    Target: micronix (default) or cpm\n");
+    printf("  -cpm           Target CP/M (same as -m cpm)\n");
+    printf("  -mnix          Target Micronix (the default)\n");
     printf("  -D<var>[=val]  Define macro\n");
     printf("  -E             Preprocess only\n");
     printf("  -H             Use .tok (readable) input for pass1 instead of .x\n");
@@ -662,6 +664,16 @@ main(int argc, char **argv)
                         "(micronix or cpm)\n", target);
                 exit(1);
             }
+            argc--;
+            argv++;
+        } else if (strcmp(argv[0], "-cpm") == 0) {
+            /* -m cpm, spelled the way the driver's own name suggests */
+            target = "cpm";
+            argc--;
+            argv++;
+        } else if (strcmp(argv[0], "-mnix") == 0) {
+            /* the default, named so a script can say it out loud */
+            target = "micronix";
             argc--;
             argv++;
         } else if (strcmp(argv[0], "-n") == 0) {
