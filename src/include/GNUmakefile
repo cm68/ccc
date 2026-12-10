@@ -37,6 +37,7 @@ target-install:
 	@mkdir -p $(MXDIR)/include/sys $(CPMDIR)/include/sys
 	@mkdir -p $(MXDIR)/usr/include/sys $(CPMDIR)/lib/include/sys
 	@mkdir -p $(HOSTDIR)/usr/include/sys $(HOSTDIR)/lib/include/sys
+	@mkdir -p $(MXDIR)/lib/include/sys
 	$(INSTALL) $(HDRS) $(MXDIR)/include
 	$(INSTALL) $(HDRS) $(CPMDIR)/include
 	$(INSTALL) sys/*.h $(MXDIR)/include/sys
@@ -45,18 +46,23 @@ target-install:
 	$(INSTALL) $(HDRS) $(CPMDIR)/lib/include
 	$(INSTALL) $(HDRS) $(HOSTDIR)/usr/include
 	$(INSTALL) $(HDRS) $(HOSTDIR)/lib/include
+	$(INSTALL) $(HDRS) $(MXDIR)/lib/include
 	$(INSTALL) sys/*.h $(MXDIR)/usr/include/sys
 	$(INSTALL) sys/*.h $(CPMDIR)/lib/include/sys
 	$(INSTALL) sys/*.h $(HOSTDIR)/usr/include/sys
 	$(INSTALL) sys/*.h $(HOSTDIR)/lib/include/sys
+	$(INSTALL) sys/*.h $(MXDIR)/lib/include/sys
 	#
 	# CP/M's FILE layout is its own.  The generic stdio.h is the
 	# Micronix one; the CP/M layouts get the cpm/include/stdio.h
-	# over the copy, so -m cpm finds the right structure.
+	# over the copy, so -m cpm finds the right structure.  The
+	# Micronix native driver's -cpm looks in MXDIR/lib/include, the
+	# host cross compiler's in HOSTDIR/lib/include.
 	#
 	cp -f ../cpm/include/stdio.h $(CPMDIR)/include/stdio.h
 	cp -f ../cpm/include/stdio.h $(CPMDIR)/lib/include/stdio.h
 	cp -f ../cpm/include/stdio.h $(HOSTDIR)/lib/include/stdio.h
+	cp -f ../cpm/include/stdio.h $(MXDIR)/lib/include/stdio.h
 
 install: target-install
 
