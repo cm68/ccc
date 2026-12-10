@@ -29,13 +29,7 @@
 #define IEXCH       14
 #define IINTMODE    15
 #define ILOAD       16
-#define IINW        17
-#define IOUTW       18
-#define ITSTI       19
-#define IMULDIV     20
-#define IADDW       21
-#define IEI         22
-#define ILDCTL      23
+#define IEI         17
 #define IEND        0
 
 /* arithmetic sub-types */
@@ -154,26 +148,6 @@ struct instruct isr_table[] = {
 	
 	/* load instructions */
 	{ ILOAD, "ld", 0x00, 0x00 },
-
-	/* Z280 word input/output */
-	{ IINW, "inw", 0xB7, 0 },
-	{ IOUTW, "outw", 0xBF, 0 },
-	{ ITSTI, "tsti", 0x70, 0 },
-
-	/* Z280 multiply/divide: base opcode; arg says which optional
-	 * prefix - 0 for "A," (multiply), 1 for "HL," (divide) */
-	{ IMULDIV, "mult", 0xC0, 0 },
-	{ IMULDIV, "multu", 0xC1, 0 },
-	{ IMULDIV, "div", 0xC4, 1 },
-	{ IMULDIV, "divu", 0xC5, 1 },
-
-	/* Z280 16-bit arithmetic: base opcode, destination is HL */
-	{ IADDW, "addw", 0xC6, 0 },
-	{ IADDW, "subw", 0xCE, 0 },
-	{ IADDW, "cpw", 0xC7, 0 },
-
-	/* Z280 load control register */
-	{ ILDCTL, "ldctl", 0, 0 },
 
 	{ IEND, "", 0x00, 0x00}
 };
@@ -951,249 +925,6 @@ struct instruct *isr;
 }
 
 /*
- * Z280 word input: INW HL,(C)
- */
-static char
-do_inw(isr)
-struct instruct *isr;
-{
-	unsigned char arg;
-	struct expval value;
-
-	arg = operand(&value);
-	if (arg != T_HL)
-		return 1;
-	need(',');
-	arg = operand(&value);
-	if (arg != T_C_I)
-		return 1;
-	emitbyte(0xED);
-	emitbyte(isr->opcode);
-	return 0;
-}
-
-/*
- * Z280 word output: OUTW (C),HL
- */
-static char
-do_outw(isr)
-struct instruct *isr;
-{
-	unsigned char arg;
-	struct expval value;
-
-	arg = operand(&value);
-	if (arg != T_C_I)
-		return 1;
-	need(',');
-	arg = operand(&value);
-	if (arg != T_HL)
-		return 1;
-	emitbyte(0xED);
-	emitbyte(isr->opcode);
-	return 0;
-}
-
-/*
- * Z280 test input: TSTI (C)
- */
-static char
-do_tsti(isr)
-struct instruct *isr;
-{
-	unsigned char arg;
-	struct expval value;
-
-	arg = operand(&value);
-	if (arg != T_C_I)
-		return 1;
-	emitbyte(0xED);
-	emitbyte(isr->opcode);
-	return 0;
-}
-
-/*
- * Z280 multiply/divide: MULT/MULTU A,r -> HL, DIV/DIVU HL,r -> HL.
- * The destination (A for multiply, HL for divide) may be spelled out,
- * followed by a comma; otherwise the source is the only operand.  The
- * source is an 8-bit register, whose field goes in the low three bits
- * of the second ED byte; (HL) is field 6.
- */
-static char
-do_muldiv(isr)
-struct instruct *isr;
-{
-	unsigned char arg, want;
-	struct expval value;
-
-	arg = operand(&value);
-
-	/* "MULT A,src" / "DIV HL,src" — the destination is spelled out */
-	want = isr->arg ? T_HL : T_A;
-	if (arg == want && peekchar() == ',') {
-		need(',');
-		arg = operand(&value);
-	}
-
-	if (arg >= T_B && arg <= T_A) {
-		emitbyte(0xED);
-		emitbyte(isr->opcode + ((arg - T_B) << 3));
-	} else if (arg == T_SP_D) {
-		/* SR mode: DD ED <base> <disp16> */
-		emitbyte(0xDD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode);
-		emitbyte(value.num.w & 0xff);
-		emitbyte((value.num.w >> 8) & 0xff);
-	} else if (arg == T_PC_D) {
-		/* RA mode: FD ED <base> <disp16>.  A symbol is swizzled
-		 * to sym - (next instruction); a number is the literal
-		 * displacement.  The next instruction is two bytes past
-		 * the FD ED <base> already emitted. */
-		int dist = value.num.w;
-		emitbyte(0xFD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode);
-		if (value.sym)
-			dist = value.sym->value + value.num.w - (cur_address + 2);
-		emitbyte(dist & 0xff);
-		emitbyte((dist >> 8) & 0xff);
-	} else if (arg == T_INDIR) {
-		/* DA mode: DD ED <F8+delta> <addr16>, absolute with a
-		 * relocation for a forward symbol */
-		emitbyte(0xDD);
-		emitbyte(0xED);
-		emitbyte(0xF8 + (isr->opcode - 0xC0));
-		emit_exp(2, &value);
-	} else if (arg == T_HL_IX || arg == T_HL_IY || arg == T_IX_IY) {
-		/* BX mode: DD ED <C8/D0/D8 + delta>, register + register */
-		unsigned char op = arg == T_HL_IX ? 0xC8 :
-		                  arg == T_HL_IY ? 0xD0 : 0xD8;
-		emitbyte(0xDD);
-		emitbyte(0xED);
-		emitbyte(op + (isr->opcode - 0xC0));
-	} else if (arg == T_IX_D || arg == T_IY_D) {
-		/* SX (8-bit) when the displacement fits in a signed byte,
-		 * else X (16-bit).  The displacement is a constant - the
-		 * parser rejects forward symbols - so the choice is the same
-		 * in both passes and no relaxation is needed. */
-		short disp = (short)value.num.w;
-		if (disp >= -128 && disp <= 127) {
-			/* SX mode: <DD/FD> ED <F0/F1 + delta> <disp8> */
-			if (arg == T_IX_D) {
-				emitbyte(0xDD);
-				emitbyte(0xED);
-				emitbyte(0xF0 + (isr->opcode - 0xC0));
-			} else {
-				emitbyte(0xFD);
-				emitbyte(0xED);
-				emitbyte(0xF1 + (isr->opcode - 0xC0));
-			}
-			emitbyte(disp & 0xff);
-		} else {
-			/* X mode: FD ED <C8/D1 + delta> <disp16> */
-			emitbyte(0xFD);
-			emitbyte(0xED);
-			emitbyte((arg == T_IX_D ? 0xC8 : 0xD1) +
-			         (isr->opcode - 0xC0));
-			emitbyte(value.num.w & 0xff);
-			emitbyte((value.num.w >> 8) & 0xff);
-		}
-	} else if (arg == T_HL_D) {
-		/* X mode with HL: FD ED <D8 + delta> <disp16> */
-		emitbyte(0xFD);
-		emitbyte(0xED);
-		emitbyte(0xD8 + (isr->opcode - 0xC0));
-		emitbyte(value.num.w & 0xff);
-		emitbyte((value.num.w >> 8) & 0xff);
-	} else if (arg == T_IXH || arg == T_IXL || arg == T_IYH || arg == T_IYL) {
-		/* RX mode: index half-register.  The field is the same 4/5
-		 * as H/L, with a DD/FD prefix naming the index register. */
-		unsigned char field = (arg == T_IXH || arg == T_IYH) ? 4 : 5;
-		emitbyte((arg == T_IXH || arg == T_IXL) ? 0xDD : 0xFD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode + (field << 3));
-	} else if (arg == T_PLAIN) {
-		/* IM mode: FD ED <F9 + delta> <imm8> */
-		emitbyte(0xFD);
-		emitbyte(0xED);
-		emitbyte(0xF9 + (isr->opcode - 0xC0));
-		emitbyte(value.num.w & 0xff);
-	} else
-		return 1;
-	return 0;
-}
-
-/*
- * Z280 16-bit arithmetic: ADDW/SUBW/CPW.  The destination is always
- * HL and may be spelled out.  Register and (hl) forms only; the
- * memory modes (IM/DA/X/RA) take their own arms later.
- */
-static char
-do_addw(isr)
-struct instruct *isr;
-{
-	unsigned char arg;
-	struct expval value;
-
-	arg = operand(&value);
-
-	/* "ADDW HL,src" — the destination spelled out */
-	if (arg == T_HL && peekchar() == ',') {
-		need(',');
-		arg = operand(&value);
-	}
-
-	if (arg >= T_BC && arg <= T_SP) {
-		/* R RR: ED <base + rr*16>, rr = BC/DE/HL/SP */
-		emitbyte(0xED);
-		emitbyte(isr->opcode + ((arg - T_BC) << 4));
-	} else if (arg == T_IX || arg == T_IY) {
-		/* R XY: DD/FD ED <base + 0x20> */
-		emitbyte(arg == T_IX ? 0xDD : 0xFD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode + 0x20);
-	} else if (arg == T_HL_I) {
-		/* IR (HL): DD ED <base> */
-		emitbyte(0xDD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode);
-	} else if (arg == T_PLAIN) {
-		/* IM: FD ED <base + 0x30> <imm16> */
-		emitbyte(0xFD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode + 0x30);
-		emitbyte(value.num.w & 0xff);
-		emitbyte((value.num.w >> 8) & 0xff);
-	} else if (arg == T_INDIR) {
-		/* DA: DD ED <base + 0x10> <addr16> */
-		emitbyte(0xDD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode + 0x10);
-		emit_exp(2, &value);
-	} else if (arg == T_IX_D || arg == T_IY_D) {
-		/* X: FD ED <base + 0x00/0x10> <disp16> (always 16-bit) */
-		emitbyte(0xFD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode + (arg == T_IX_D ? 0x00 : 0x10));
-		emitbyte(value.num.w & 0xff);
-		emitbyte((value.num.w >> 8) & 0xff);
-	} else if (arg == T_PC_D) {
-		/* RA: DD ED <base + 0x30> <disp16>, symbol swizzled */
-		int dist = value.num.w;
-		emitbyte(0xDD);
-		emitbyte(0xED);
-		emitbyte(isr->opcode + 0x30);
-		if (value.sym)
-			dist = value.sym->value + value.num.w - (cur_address + 2);
-		emitbyte(dist & 0xff);
-		emitbyte((dist >> 8) & 0xff);
-	} else
-		return 1;
-	return 0;
-}
-
-/*
  * Z280 EI/DI with an optional interrupt mask.  A bare ei/di is the
  * Z80 form; with a mask it is ED 7F/7E <mask>.
  */
@@ -1205,56 +936,9 @@ struct instruct *isr;
 	struct expval value;
 
 	arg = operand(&value);
-	if (arg == 255) {
-		/* no mask: plain ei/di */
-		emitbyte(isr->opcode);
-	} else if (arg == T_PLAIN) {
-		emitbyte(0xED);
-		emitbyte(isr->arg);
-		emitbyte(value.num.w & 0xff);
-	} else
+	if (arg != 255)
 		return 1;
-	return 0;
-}
-
-/*
- * Z280 LDCTL dst,src: control-register transfer among (C), USP and
- * HL/IX/IY.  The register names the control register; the second ED
- * byte (6E/66/87/8F) distinguishes the direction.
- */
-static char
-do_ldctl(isr)
-struct instruct *isr;
-{
-	unsigned char dst, src, reg, opcode;
-	struct expval value;
-
-	dst = operand(&value);
-	need(',');
-	src = operand(&value);
-
-	if (dst == T_C_I && (src == T_HL || src == T_IX || src == T_IY)) {
-		opcode = 0x6E; reg = src;
-	} else if ((dst == T_HL || dst == T_IX || dst == T_IY) &&
-	           src == T_C_I) {
-		opcode = 0x66; reg = dst;
-	} else if ((dst == T_HL || dst == T_IX || dst == T_IY) &&
-	           src == T_USP) {
-		opcode = 0x87; reg = dst;
-	} else if (dst == T_USP &&
-	           (src == T_HL || src == T_IX || src == T_IY)) {
-		opcode = 0x8F; reg = src;
-	} else
-		return 1;
-
-	if (reg == T_HL) {
-		emitbyte(0xED);
-		emitbyte(opcode);
-	} else {
-		emitbyte(reg == T_IX ? 0xDD : 0xFD);
-		emitbyte(0xED);
-		emitbyte(opcode);
-	}
+	emitbyte(isr->opcode);
 	return 0;
 }
 
@@ -1402,13 +1086,7 @@ static char (*isr_handlers[])() = {
 	do_exch,
 	do_intmode,
 	do_load,
-	do_inw,
-	do_outw,
-	do_tsti,
-	do_muldiv,
-	do_addw,
-	do_ei,
-	do_ldctl
+	do_ei
 };
 
 /*

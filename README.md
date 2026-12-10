@@ -1,7 +1,6 @@
 # ccc
 
-A self-hosting C compiler for the Z80, with a disjoint Z280 variant. The
-compiler is written in C and must compile *itself on the target*, so every
+A self-hosting C compiler for the Z80. The compiler is written in C and must compile *itself on the target*, so every
 design decision — separate passes, small source files, byte-sized data
 structures — follows from that one constraint. It must fit, and run, in a
 64 KB address space with heap and stack sharing what is left.
@@ -58,28 +57,6 @@ The `.x`/`.tok`/`.nam`/`.ast`/`.dat` intermediates go in `/tmp`; only what the
 user asked to keep is written beside the source. `-s` stops after `c1` (keeps
 `.s`), `-c` after `asz` (keeps `.o`), `-k` keeps every intermediate, and `-H`
 feeds pass1 the readable `.tok` dump instead of the binary `.x`.
-
-## The Z280 variant
-
-`-m z280` selects a Z280 code generator; `-m micronix` and `-m cpm` keep
-their Z80 meaning. The two variants coexist — the divergent passes are
-separate programs, installed under `280` names, and the runtimes are split
-the same way:
-
-| | Z80 | Z280 |
-|---|---|---|
-| c0 | `src/pass1` → `c0` | `src/pass1z280` → `c0280` |
-| c1 | `src/pass2` → `c1` | `src/pass2z280` → `c1280` |
-| peep | `src/peep` → `peep` | `src/peep280` → `peep280` |
-| asz | `asmz80.c`/`asm.c` → `asz` | `asmz280.c`/`asm280.c` → `asz280` |
-| runtime | `libc.a libu.a libf.a crt0.o` | `libc280.a libu280.a libf280.a crt0280.o` |
-
-The reason for the split is the frame convention: the Z80 runtime uses IY
-as the frame pointer (`csv.s`); the Z280 runtime unwinds with the SR mode
-(`csv280.s`), which frees IY as a second register-variable pointer. The Z280
-assembler implements the full unprivileged Z280 instruction set (Appendix C);
-`zsim` (`src/tools/zsim.c`) is a host-only simulator for the instructions the
-compiler emits. Details are in `PROGRESS.md`.
 
 ## Limitations
 
