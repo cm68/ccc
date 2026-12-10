@@ -9,6 +9,7 @@
 static uchar	ival;
 static char *	x;
 static void	(*emit)(int);
+static int	ocount;
 extern int	atoi(char *);
 extern int	strlen(char *);
 
@@ -21,6 +22,7 @@ pputc(c)
 int	c;
 {
 	(*emit)(c);
+	ocount++;
 }
 
 static char *
@@ -59,6 +61,7 @@ int *		a;
 	uchar	ftype;
 
 	emit = emitfn;
+	ocount = 0;
 	while(c = *f++)
 		if(c != '%')
 			pputc(c);
@@ -119,7 +122,7 @@ int *		a;
 			switch(c = *f++) {
 
 			case 0:
-				return;
+				return ocount;
 			case 'o':
 			case 'O':
 				base = 8;
@@ -223,6 +226,7 @@ dostring:
 			while(left-- > width)
 				pputc(' ');
 		}
+	return ocount;
 }
 
 /* vim: set tabstop=4 shiftwidth=4 noexpandtab: */

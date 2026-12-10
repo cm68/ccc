@@ -1186,15 +1186,15 @@ main(int argc, char **argv)
 	 * Both systems load at 0x100.  Micronix reads the segment
 	 * table out of the header and places data and bss itself; CP/M
 	 * has no loader worth the name - it reads the file to 0x100
-	 * and jumps - so text, data and bss have to come out as one
-	 * contiguous image, which is what naming the same origin for
-	 * all three gets.
+	 * and jumps.  Only text is placed; ld then puts data right
+	 * after text and bss after data, so the file is one contiguous
+	 * image with the initialized data in it and bss past the end.
+	 * Naming 0x100 for data and bss as well would make all three
+	 * segments overlap at the load address: the data initializers
+	 * would land on top of the text, and crtcpm's bss clear would
+	 * wipe them out before main ran.
 	 */
 	ld_args[ld_argc++] = "-Ttext=0x100";
-	if (cpm_target) {
-	    ld_args[ld_argc++] = "-Tdata=0x100";
-	    ld_args[ld_argc++] = "-Tbss=0x100";
-	}
 
 	/*
 	 * The system library directory, so that -l works at all.
