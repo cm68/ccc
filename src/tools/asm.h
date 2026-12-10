@@ -16,6 +16,17 @@ extern char verbose;
 extern char g_flag;
 extern char no_relax;
 
+/*
+ * The tokenizer's per-character accessors are macros, not functions,
+ * because get_token calls them once per character of every symbol and
+ * this assembler reads the whole file twice.  A call costs what the
+ * work costs on this machine, and the work is a compare or a load.
+ */
+extern unsigned char *lineptr;
+#define peekchar() (*lineptr)
+#define alpha(in) (((in) >= 'A' && (in) <= 'Z') || ((in) >= 'a' && (in) <= 'z') || (in) == '_' || (in) == '@')
+#define symchar(in) (alpha(in) || ((in) >= '0' && (in) <= '9') || (in) == '.')
+
 #define SYMLEN 15
 
 /*
@@ -35,6 +46,7 @@ extern char no_relax;
  */
 struct symbol {
     unsigned char seg;              /* SEG_* */
+    unsigned char abi;              /* SF_ARG8|SF_RET8, from .abi */
     unsigned short index;           /* object file ordinal */
     unsigned short value;           /* segment relative */
     struct symbol *next;            /* bucket chain, then list: see asm.c */
@@ -63,7 +75,7 @@ struct jump {
  *   last    - symbol from most recent N: definition (for Nb refs)
  * Stored in hash table keyed by label number.
  */
-#define LOCAL_HASH_SIZE 32
+#define LOCAL_HASHSZ 32
 
 struct local_state {
     int num;                    /* label number */
@@ -90,15 +102,15 @@ struct expval {
 /* interface functions */
 
 void appendtmp();
-void list_line();
-void list_take();
-void list_symbols();
-void asm_reset();
-void assemble();
+void list_line(void);
+void list_take(void);
+void list_symbols(void);
+void asm_reset(void);
+void assemble(void);
 char peek();
 char get_next();
-void outbyte();
-void outtmp();
+void outbyte(int);
+void outtmp(int);
 
 #endif
 

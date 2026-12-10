@@ -206,7 +206,7 @@ main(int argc, char **argv)
     n = argc - 1;
     while (n--) {
         a = *ap++;
-        if (strcmp(a, "-o") == 0) {
+        if (strcmp(a, "-o") == 0 || strcmp(a, "-O") == 0) {
             if (n == 0) usage();
             n--;
             outbase = *ap++;
@@ -222,13 +222,13 @@ main(int argc, char **argv)
             addDefine(a + 2);
         } else if (strcmp(a, "-E") == 0) {
             ppOnly = 1;
-        } else if (strcmp(a, "-p") == 0) {
+        } else if (strcmp(a, "-p") == 0 || strcmp(a, "-P") == 0) {
             ppOutput = 1;
         } else if (strcmp(a, "-N") == 0) {
             noLineMarkers = 1;
-        } else if (strcmp(a, "-h") == 0) {
+        } else if (strcmp(a, "-h") == 0 || strcmp(a, "-H") == 0) {
             usage();
-        } else if (strcmp(a, "-v") == 0) {
+        } else if (strcmp(a, "-v") == 0 || strcmp(a, "-V") == 0) {
             if (n == 0) usage();
             n--;
 #ifdef DEBUG

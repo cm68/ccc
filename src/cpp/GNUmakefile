@@ -326,6 +326,12 @@ com-ccc: $(GENERATED)
 com-install: com-ccc
 	@mkdir -p $(CPMDIR)/bin
 	$(INSTALL) comccc/cpp.com $(CPMDIR)/bin
+	#
+	# The driver runs this pass by the name "PASS0", not "cpp" - the
+	# name is in ccc's cpp_path for the CPM build.  Keep cpp.com for
+	# selfhost.sh, which names the file directly, and pass0.com for
+	# the driver.
+	$(INSTALL) comccc/cpp.com $(CPMDIR)/bin/pass0.com
 
 # The manual goes with what it documents.  man(1) on the target looks
 # in /usr/man/man<n> - the path is in the binary - so the staged tree

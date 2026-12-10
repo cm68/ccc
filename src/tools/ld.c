@@ -15,9 +15,10 @@
 /*
  * for creat's mode argument, in write_output: the output of a linker
  * is a program and has to be created executable.  On micronix creat
- * is in libu and needs no declaration; here the prototype has to be
+ * is in libunix and needs no declaration; here the prototype has to be
  * in scope or gcc treats the call as an error rather than a guess.
  */
+#include <types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 
@@ -29,20 +30,49 @@
 #ifdef linux
 #define __malloc malloc
 #endif
+#else
+/*
+ * The micronix build names only what it calls.  The three library
+ * headers are a hundred interned names between them, and c0 - which
+ * runs inside a 64K process - runs out of heap on this file with them
+ * in scope.  The types are the bodies' own.
+ */
+extern void exit(int);
+extern char *malloc(unsigned);
+extern char *__malloc(unsigned);
+extern int free(char *);
+extern int strcmp(char *, char *);
+extern int strncmp(char *, char *, unsigned);
+extern unsigned strlen(char *);
+extern char *strcpy(char *, char *);
+extern void *memset(void *, int, unsigned);
+extern int creat(char *, int);
+extern int open(char *, int, ...);
+extern int close(int);
+extern int unlink(char *);
 #endif
 
-#include "wsobj.h"
+#include <obj.h>
 #ifdef DO_HITECH
 #include "hiobj.h"
 #endif
 
-/* use wsSegNames from wsobj.c */
+/*
+ * segment names and the relocation writer, both in wsobj.c
+ */
+#include <fcntl.h>
+extern char *wsSegNames[];
+extern void wsEncBump();
+extern void wsEncReloc();
+extern void wsEndReloc();
 
 char verbose;
 char Vflag;            /* -V: list object files */
 char rflag;            /* -r: emit relocatable output */
+char rawflag;           /* -R: write a raw .com, no 16-byte header */
 char sflag;            /* -s: strip symbols */
 char out_symlen;       /* output symbol length (0=15, set by -9) */
+char *absfile;         /* -A<image>: resolve undefined symbols from it */
 
 /*
  * segment base addresses (command line settable)
@@ -106,6 +136,32 @@ struct symbol *symbols;
 int num_globals;
 
 /*
+ * -A<image>: the symbols a linked image already resolved, to fill in
+ * the externals of an object linked on its own.
+ *
+ * A linked image is written in the same format it reads, and its
+ * symbol table holds the addresses its own link arrived at.  The
+ * values are final, so this needs nothing else - no segment, no
+ * defining object, no relocating at output.
+ *
+ * It is deliberately not the link's own symbol list.  These are
+ * answers, not definitions: they must not reach the output symbol
+ * table, which is sized by num_globals and would then have to carry
+ * every name the kernel has, and they must not displace anything the
+ * object under link defines.  Shadowing is the point - it is how a
+ * driver keeps its interrupt-path state in the kernel and takes the
+ * rest of itself from the module.  See docs/DRIVERS.md.
+ */
+struct abssym {
+    struct abssym *next;
+    unsigned short value;
+    unsigned char abi;      /* SF_ARG8|SF_RET8 from the image */
+    char name[1];           /* variable length tail */
+};
+
+struct abssym *abssyms;
+
+/*
  * object file info
  */
 /*
@@ -125,6 +181,7 @@ struct object {
     FILE *fp;
     long file_base;                 /* base offset in file (for archives) */
     unsigned char config;
+    unsigned char placed;           /* -r object: segments at absolute addrs */
     unsigned char symlen;
     unsigned short symtab_size;
     unsigned short text_size;
@@ -133,7 +190,6 @@ struct object {
     unsigned short heap_size;
     unsigned short hdr_text_off;    /* from header */
     unsigned short hdr_data_off;    /* from header */
-    unsigned char placed;           /* -r object: segments at absolute addrs */
     unsigned short num_syms;
     /* assigned during pass 1 */
     unsigned short text_off;        /* offset in final text segment */
@@ -198,10 +254,24 @@ struct outreloc {
     struct outreloc *next;
 };
 
-struct outreloc *text_relocs;
-struct outreloc *textRelocTl;
-struct outreloc *data_relocs;
-struct outreloc *dataRelocTl;
+/*
+ * A -r relocation stream.  Relocations arrive in strictly increasing
+ * offset order - apply_relocs only ever moves forward - so they never
+ * need a backward fixup and can be written straight through.  They sit
+ * in memory for the common case and spill to a temp file only when an
+ * individual node no longer fits, the same spill-or-window choice
+ * copy_segment makes for a segment.  A link small enough to hold them
+ * all never opens a temp file.
+ */
+struct relstream {
+    struct outreloc *list;      /* in-memory nodes, until it spills */
+    struct outreloc *tail;
+    FILE *fp;                   /* the spill stream, once spilled */
+    int last;                   /* offset after the last reloc written */
+};
+
+struct relstream text_relocs;
+struct relstream data_relocs;
 
 #ifdef DO_HITECH
 /*
@@ -245,14 +315,21 @@ struct lnksym {
     { "__Hbss",  0, 0 },
 };
 
+
+/* prototypes for functions defined below */
+void wsEncBump(FILE *, int);
+void wsEncReloc(FILE *, int, int, int);
+void wsEndReloc(FILE *);
 void
 usage()
 {
-    fprintf(stderr, "usage: ld [-vV9rs] [-o outfile] [-L<dir>] [-l<lib>] [-Ttext=addr] [-Tdata=addr] [-Tbss=addr] file...\n");
+    fprintf(stderr, "usage: ld [-vV9rsR] [-o outfile] [-A<image>] [-L<dir>] [-l<lib>] [-Ttext=addr] [-Tdata=addr] [-Tbss=addr] file...\n");
     fprintf(stderr, "  -V            list object files linked\n");
     fprintf(stderr, "  -r            emit relocatable output (for subsequent links)\n");
+    fprintf(stderr, "  -R            write a raw image, with no 16-byte header\n");
     fprintf(stderr, "  -s            strip symbol table from output\n");
     fprintf(stderr, "  -9            use 9-char symbols in output (default 15)\n");
+    fprintf(stderr, "  -A<image>     resolve undefined symbols from a linked image\n");
     fprintf(stderr, "  -L<dir>       add <dir> to library search path\n");
     fprintf(stderr, "  -l<lib>       link with library lib<lib>.a\n");
     fprintf(stderr, "  -Ttext=addr   set text segment base address\n");
@@ -290,7 +367,7 @@ usage()
  * symptom; see xalloc in cpp/util.c.  There is nothing useful to do
  * with a failed allocation, so say so and stop.
  */
-char *permalloc();
+char *permalloc(unsigned);
 
 char *
 xalloc(n)
@@ -357,10 +434,12 @@ unsigned n;
     char *p;
 
     /*
-     * Even, so the shorts and pointers in what comes back are laid
-     * out the way the compiler expects them.
+     * Even only for the host: its pointers want the alignment.  The
+     * Z80 addresses any byte, so the native build takes n as asked.
      */
+#ifndef CCC
     n = (n + 1) & ~1;
+#endif
 
     if (n > permleft) {
         /*
@@ -725,7 +804,7 @@ has_undefined()
     return 0;
 }
 
-int ar_byindex();
+int ar_byindex(char *, FILE *, int);
 
 /*
  * read object from archive at given offset
@@ -875,7 +954,7 @@ struct infile *f;
 
         /*
          * A library can be named more than once - the driver passes
-         * "-lc -lu -lc" so that libc and libu can satisfy each other -
+         * "-lc -lu -lc" so that libc and libunix can satisfy each other -
          * and each mention is its own record.  They are the same file
          * and must share the one handle: three opens of libc.a used
          * three of the twelve a program has, and the output file had
@@ -1563,13 +1642,13 @@ char *membername;
             break;
 
         case HT_END:
-            goto done_ar_parsing;
+            goto done_ar;
         }
 
         off += reclen;
     }
 
-done_ar_parsing:
+done_ar:
     obj->ht_text = textbuf;
     obj->ht_data = databuf;
     obj->text_size = textsize;
@@ -1885,6 +1964,102 @@ bss_merge()
     }
 }
 
+/*
+ * lookup symbol by name among the image's answers
+ */
+struct abssym *
+abs_lookup(name)
+char *name;
+{
+    struct abssym *a;
+
+    for (a = abssyms; a; a = a->next)
+        if (strcmp(a->name, name) == 0)
+            return a;
+    return 0;
+}
+
+/*
+ * -A<image>: read the symbol table of an image that is linked already.
+ *
+ * The image is in the same object format its own inputs are, so this is
+ * a header read and a walk: HDR_SIZE + text + data to the entries, then
+ * symtab_size bytes of value(2) type(1) name(symlen).  Every global
+ * entry - type bit 0x08 - becomes an answer.  The local entries are the
+ * names an -r fold was linked from, and no relocation refers to them.
+ *
+ * The value is taken as it stands: it is the address the image's own
+ * link assigned, and the image does not move, so there is nothing to
+ * add and no segment to keep.  decode_seg is not used for the same
+ * reason it exists - it folds segments under -Sdata, and a folded
+ * answer is no longer the address.
+ */
+void
+read_abssyms(name)
+char *name;
+{
+    FILE *fp;
+    struct abssym *a;
+    struct symbol *s;
+    unsigned char magic, config, type;
+    unsigned short symtab_size, text_size, data_size, val;
+    int symlen, nsyms, i;
+    char symname[16];
+
+    fp = fopen(name, "rb");
+    if (fp == NULL)
+        error2("cannot open", name);
+
+    magic = read_byte(fp);
+    if (magic != MAGIC)
+        error2("not an object file", name);
+
+    config = read_byte(fp);
+    symlen = (config & CONF_SYMASK) * 2 + 1;
+    symtab_size = read_word(fp);
+    text_size = read_word(fp);
+    data_size = read_word(fp);
+
+    if (symtab_size == 0)
+        error2("no symbol table in", name);
+
+    fseek(fp, (long)(HDR_SIZE + text_size + data_size), SEEK_SET);
+
+    nsyms = symtab_size / (symlen + 3);
+    for (i = 0; i < nsyms; i++) {
+        val = read_word(fp);
+        type = read_byte(fp);
+        fread(symname, 1, symlen, fp);
+        symname[symlen] = '\0';
+
+        if ((type & 0x08) == 0)
+            continue;                   /* local: nothing refers to it */
+
+        /*
+         * A name the object under link defines too.  The object's
+         * definition wins, and saying so is how a driver that is still
+         * in the kernel shows up.
+         */
+        s = sym_lookup(symname);
+        if (s && s->seg != SEG_EXT)
+            fprintf(stderr, "ld: -A: %s: the module defines this too\n",
+                    symname);
+
+        a = (struct abssym *)permalloc(sizeof(struct abssym) + symlen);
+        strcpy(a->name, symname);
+        a->value = val;
+        /*
+         * Keep the calling-convention bits.  A driver module calls
+         * into the resident image through an -A answer, and without
+         * them its marked call has nothing to check against.
+         */
+        a->abi = type & (SF_ARG8 | SF_RET8);
+        a->next = abssyms;
+        abssyms = a;
+    }
+    fclose(fp);
+}
+
 void
 pass1_layout()
 {
@@ -1904,12 +2079,23 @@ pass1_layout()
         obj->placed = !(obj->hdr_text_off == 0 &&
                         obj->hdr_data_off == obj->text_size);
 
-    /* assign segment offsets to each object.  Placed objects go at the
+    /*
+     * assign segment offsets to each object.  Placed objects go at the
      * absolute addresses their -r header recorded; everyone else packs
-     * contiguously, as before. */
+     * contiguously, as before.
+     */
     for (obj = objects; obj; obj = obj->next) {
         if (obj->placed) {
-            obj->text_off = obj->hdr_text_off - text_base;
+            if (obj->hdr_text_off == 0) {
+                /* A -Tdata-only -r link left the text at 0: it is
+                 * relative, not absolute, so pack it into the main text
+                 * like any other object.  The data's file offset is
+                 * 16 + text_size, so the size must survive. */
+                obj->text_off = text_pos;
+                text_pos += obj->text_size;
+            } else {
+                obj->text_off = obj->hdr_text_off - text_base;
+            }
             obj->data_off = 0;      /* filled in once data_base is known */
             obj->bss_off = 0;
         } else if (seg_fold == SEG_DATA) {
@@ -2049,7 +2235,27 @@ pass1_layout()
     int undef_count = 0;
     for (s = symbols; s; s = s->next) {
         if (s->seg == SEG_EXT) {
-            fprintf(stderr, "ld: undefined symbol: %s\n", s->name);
+            struct abssym *a;
+
+            /*
+             * -A: the image is linked already, so its answer is the
+             * value, and SEG_ABS is what says so - it is what keeps the
+             * object's own placement from being added to it below.
+             * Only symbols still undefined get here, so anything the
+             * object defines has already won.
+             */
+            a = abs_lookup(s->name);
+            if (a) {
+                s->value = a->value;
+                s->seg = SEG_ABS;
+                s->type |= a->abi;
+                continue;
+            }
+            /* -r emits a relocatable object for a later link, so an
+             * extern still undefined here is expected and is not worth
+             * reporting; the final link is what names and fails on it. */
+            if (!rflag)
+                fprintf(stderr, "ld: undefined symbol: %s\n", s->name);
             undef_count++;
             continue;
         }
@@ -2146,31 +2352,6 @@ int ctrl;
 }
 
 /*
- * add a pending relocation for -r output
- */
-void
-add_outreloc(list, tail, offset, sym, seg, hilo)
-struct outreloc **list;
-struct outreloc **tail;
-unsigned short offset;
-struct symbol *sym;
-unsigned char seg;
-unsigned char hilo;
-{
-    struct outreloc *r = (struct outreloc *)xalloc(sizeof(struct outreloc));
-    r->offset = offset;
-    r->sym = sym;
-    r->seg = seg;
-    r->hilo = hilo;
-    r->next = NULL;
-    if (*tail)
-        (*tail)->next = r;
-    else
-        *list = r;
-    *tail = r;
-}
-
-/*
  * find symbol index in output symbol table
  */
 int
@@ -2187,29 +2368,185 @@ struct symbol *sym;
 }
 
 /*
- * write a relocation table using shared wsobj functions
+ * write one relocation to fp, bump-encoded against *lastp, which is
+ * advanced past it.  Shared by the in-memory writer and the spill.
  */
-void
-write_relocs(rlist)
-struct outreloc *rlist;
+static void
+put_reloc(fp, offset, sym, seg, hilo, lastp)
+FILE *fp;
+unsigned short offset;
+struct symbol *sym;
+unsigned char seg;
+unsigned char hilo;
+int *lastp;
 {
-    struct outreloc *r;
-    int last = 0;
-    int bump;
+    int bump = offset - *lastp;
 
-    for (r = rlist; r; r = r->next) {
-        bump = r->offset - last;
-        wsEncBump(outfp, bump);
+    wsEncBump(fp, bump);
+    if (sym) {
+        int idx = findSymIdx(sym);
+        wsEncReloc(fp, -1, idx, hilo);
+    } else {
+        wsEncReloc(fp, seg, 0, hilo);
+    }
+    *lastp = offset + (hilo ? 1 : 2);
+}
 
-        if (r->sym) {
-            /* symbol reference */
-            int idx = findSymIdx(r->sym);
-            wsEncReloc(outfp, -1, idx, r->hilo);
+/*
+ * Move a stream's accumulated nodes to a temp file and free them, so
+ * the rest of the link no longer pays for them.  The file is written
+ * through the shared wsEnc* encoder and copied back out at the end.
+ *
+ * The native side cannot just fopen() it.  This runs exactly when the
+ * heap is gone, and fopen's freopen would ask _bufallo for a BUFSIZ
+ * buffer - with sbrk, which has just begun to refuse.  free() puts the
+ * nodes back on malloc's list but never retracts the break, so that
+ * freshly freed memory cannot satisfy the sbrk.  Instead the descriptor
+ * is made with raw syscalls and driven through an unbuffered FILE:
+ * _base is NULL, which _flsbuf and _filbuf both read as "write (or
+ * read) straight through", so wsEnc* needs no buffer at all.
+ */
+static void
+reloc_spill(rs)
+struct relstream *rs;
+{
+    char name[32];
+    struct outreloc *r, *next;
+
+#ifdef CPM
+    sprintf(name, rs == &text_relocs ? "LD$$$T.TMP" : "LD$$$D.TMP");
+#else
+    sprintf(name, "/tmp/ld%d.%c", getpid(),
+            rs == &text_relocs ? 't' : 'd');
+#endif
+
+#ifdef linux
+    rs->fp = fopen(name, "w+b");
+    if (rs->fp == NULL)
+        error2("cannot create", name);
+#ifndef CPM
+    unlink(name);
+#endif
+#else
+    {
+        static struct _iobuf sp_txt, sp_dat;
+        static char sp_txt_buf[BUFSIZ], sp_dat_buf[BUFSIZ];
+        struct _iobuf *f;
+        char *buf;
+        int fd;
+
+        if (rs == &text_relocs) {
+            f = &sp_txt;
+            buf = sp_txt_buf;
         } else {
-            /* segment reference */
-            wsEncReloc(outfp, r->seg, 0, r->hilo);
+            f = &sp_dat;
+            buf = sp_dat_buf;
         }
-        last = r->offset + (r->hilo ? 1 : 2);
+        fd = creat(name, 0666);
+        if (fd < 0)
+            error2("cannot create", name);
+        close(fd);
+        fd = open(name, 2);             /* read-write */
+        if (fd < 0)
+            error2("cannot open", name);
+#ifndef CPM
+        unlink(name);
+#endif
+        /*
+         * A normal buffered stream, the way freopen would leave it
+         * for "w+b": _IORW so fseek lets a read follow the write,
+         * _IOMYBUF so fclose does not _buffree a buffer it did not
+         * get from _bufallo.  The buffer is a static array because
+         * _bufallo would ask sbrk, and sbrk is what has just failed.
+         */
+        f->_ptr = f->_base = buf;
+        f->_cnt = 0;
+#ifdef CPM
+        /*
+         * The relocation stream is binary.  The host branch opens
+         * "w+b"; the static stream has to say so itself, or fgetc
+         * stops at the first 0x1a and fputc turns every 0x0a into
+         * 0x0d 0x0a, and the final link sees a truncated set.
+         */
+        f->_flag = _IOWRT | _IORW | _IOMYBUF | _IOBINARY;
+#else
+        f->_flag = _IOWRT | _IORW | _IOMYBUF;
+#endif
+        f->_file = fd;
+        rs->fp = f;
+    }
+#endif
+
+    rs->last = 0;
+    for (r = rs->list; r; r = next) {
+        put_reloc(rs->fp, r->offset, r->sym, r->seg, r->hilo, &rs->last);
+        next = r->next;
+        free(r);
+    }
+    rs->list = rs->tail = 0;
+}
+
+/*
+ * add one relocation to a stream: into its in-memory list while a node
+ * fits, straight to the temp file once it has spilled.
+ */
+static void
+add_reloc(rs, offset, sym, seg, hilo)
+struct relstream *rs;
+unsigned short offset;
+struct symbol *sym;
+unsigned char seg;
+unsigned char hilo;
+{
+    if (rs->fp == NULL) {
+        struct outreloc *r =
+            (struct outreloc *)__malloc(sizeof(struct outreloc));
+
+        if (r == NULL) {
+            /* out of room: spill what is here and stream the rest */
+            reloc_spill(rs);
+            put_reloc(rs->fp, offset, sym, seg, hilo, &rs->last);
+            return;
+        }
+        r->offset = offset;
+        r->sym = sym;
+        r->seg = seg;
+        r->hilo = hilo;
+        r->next = NULL;
+        if (rs->tail)
+            rs->tail->next = r;
+        else
+            rs->list = r;
+        rs->tail = r;
+        return;
+    }
+    put_reloc(rs->fp, offset, sym, seg, hilo, &rs->last);
+}
+
+/*
+ * write a relocation stream out: the temp file is copied through, or
+ * the in-memory list is encoded now.  Either way the terminator follows.
+ */
+static void
+write_relocs(rs)
+struct relstream *rs;
+{
+    if (rs->fp) {
+        unsigned char buf[512];
+        int n;
+
+        if (fflush(rs->fp) != 0 || fseek(rs->fp, 0L, SEEK_SET) != 0)
+            error("seek error");
+        while ((n = fread(buf, 1, sizeof(buf), rs->fp)) > 0)
+            if (fwrite(buf, 1, n, outfp) != n)
+                error("write error");
+        fclose(rs->fp);
+    } else {
+        struct outreloc *r;
+        int last = 0;
+
+        for (r = rs->list; r; r = r->next)
+            put_reloc(outfp, r->offset, r->sym, r->seg, r->hilo, &last);
     }
     wsEndReloc(outfp);
 }
@@ -2283,7 +2620,7 @@ long off;
 
 static unsigned char
 bget(pos)
-int pos;
+unsigned pos;
 {
     if (segbuf)
         return segbuf[pos];
@@ -2293,7 +2630,7 @@ int pos;
 
 static void
 bput(pos, v)
-int pos;
+unsigned pos;
 unsigned char v;
 {
     if (segbuf) {
@@ -2306,15 +2643,16 @@ unsigned char v;
 }
 
 void
-apply_relocs(obj, reloc_off, seg_size, seg_base, is_text, reloc_base)
+apply_relocs(obj, reloc_off, seg_size, seg_base, is_text, in_text, reloc_base)
 struct object *obj;
 long reloc_off;
-int seg_size;
+unsigned seg_size;
 unsigned short seg_base;
 int is_text;
+int in_text;                    /* this is the object's text section */
 unsigned short reloc_base;      /* offset to add to pos for -r relocations */
 {
-    int pos = 0;
+    unsigned pos = 0;
     unsigned char b;
     int bump, idx;
     unsigned short val, add;
@@ -2491,6 +2829,99 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
 
             /* apply relocation at current position */
             if (pos < seg_size) {
+                /*
+                 * A direct call is marked with its convention: call nn
+                 * is 16-bit argument and return, and the reserved
+                 * conditional calls po/pe/p are the other three.  The
+                 * callee's definition carries the same two bits in the
+                 * high half of its object symbol's flag byte.  If they
+                 * agree the marker becomes an ordinary call; if they do
+                 * not, the link fails rather than run the wrong one.
+                 * The conditions the peephole and the hand-written
+                 * assembly really use - nz, z, nc, c, m - are left
+                 * alone.
+                 */
+                if (in_text && hilo == 0 && pos > 0) {
+                    static char *abinm[] = {
+                        "arg16/ret16", "arg8/ret16",
+                        "arg16/ret8", "arg8/ret8"
+                    };
+                    unsigned char op = bget(pos - 1);
+                    int callbits, defbits;
+
+                    if (op == 0xE4)
+                        callbits = 3;	/* marker: A arg and return */
+                    else if (op == 0xEC)
+                        callbits = 1;	/* marker: A argument */
+                    else if (op == 0xF4)
+                        callbits = 2;	/* marker: A return */
+                    else if (op == 0xCD || op == 0xC4 || op == 0xCC ||
+                             op == 0xD4 || op == 0xDC || op == 0xFC)
+                        /*
+                         * An ordinary call, or a real conditional call
+                         * (the peephole's nz/z and the hand-written
+                         * asm's nc/c/m).  Its operand is the ordinary
+                         * convention; check it, but leave the opcode.
+                         */
+                        callbits = 0;
+                    else
+                        callbits = -1;
+
+                    if (!s) {
+                        /*
+                         * A LOCAL target is a segment relocation, not a
+                         * symbol one: the assembler resolved the address
+                         * and the object carries no symbol entry for the
+                         * callee, so there is nothing to compare the
+                         * marker against.  Swizzle it to a plain call
+                         * anyway.  Leaving the marker in place is not
+                         * harmless - 0xE4/0xEC/0xF4 are CALL PO/PE/P,
+                         * so the call would run only when the parity or
+                         * sign flag happened to say so.
+                         *
+                         * This is the only place a -r link may touch a
+                         * marker, and it must: a local call inside a
+                         * folded module (the kernel's -r -Sdata pages)
+                         * is a local relocation too, and the final link
+                         * would find it in a data segment and never look
+                         * at the opcode.
+                         */
+                        if (callbits > 0)
+                            bput(pos - 1, 0xCD);
+                    } else if (callbits >= 0 && (!rflag || seg_fold)) {
+                        /*
+                         * A fold - -Sdata or -Stext - puts this code
+                         * in a segment the final link will not read as
+                         * text, so its markers would never be seen
+                         * again.  Swizzle them here.  A plain -r link
+                         * leaves a symbol marker alone: its callee may
+                         * be in another module and the final link can
+                         * still check it.
+                         */
+                        if (!rflag) {
+                            defbits = ((s->type & SF_ARG8) ? 1 : 0) |
+                                      ((s->type & SF_RET8) ? 2 : 0);
+                            /*
+                             * The ccc compiler does not emit ABI bits for
+                             * C functions, so defbits is 0 for both "arg16"
+                             * and "nothing said".  A call site that names
+                             * arg8 is the assembly function's own truth;
+                             * only complain when the definition also said
+                             * something.
+                             */
+                            if (defbits && callbits != defbits) {
+                                fprintf(stderr,
+                                    "ld: call ABI mismatch: %s: call site %s, definition %s (in %s @%04x, op %02x)\n",
+                                    s->name, abinm[callbits], abinm[defbits],
+                                    obj->name, pos, op);
+                                exit(1);
+                            }
+                        }
+                        if (callbits > 0)
+                            bput(pos - 1, 0xCD);
+                    }
+                }
+
                 if (hilo == 0) {
                     /* word relocation */
                     if (pos + 1 < seg_size) {
@@ -2530,11 +2961,9 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
                 if (seg_fold && outseg)
                     outseg = seg_fold;
                 if (is_text)
-                    add_outreloc(&text_relocs, &textRelocTl,
-                                 pos + reloc_base, s, outseg, hilo);
+                    add_reloc(&text_relocs, pos + reloc_base, s, outseg, hilo);
                 else
-                    add_outreloc(&data_relocs, &dataRelocTl,
-                                 pos + reloc_base, s, outseg, hilo);
+                    add_reloc(&data_relocs, pos + reloc_base, s, outseg, hilo);
             }
 
             pos += size;
@@ -2629,7 +3058,7 @@ unsigned short seg_base;
 void
 patch_lnksyms(obj, seg_size)
 struct object *obj;
-int seg_size;
+unsigned seg_size;
 {
     unsigned short vals[LSYM_COUNT];
     int i;
@@ -2656,19 +3085,20 @@ int seg_size;
  * copy segment data with relocations applied
  */
 void
-copy_segment(obj, seg_start, seg_size, reloc_off, seg_base, is_text, dest, reloc_base)
+copy_segment(obj, seg_start, seg_size, reloc_off, seg_base, is_text, in_text, dest, reloc_base)
 struct object *obj;
-int seg_start;
-int seg_size;
+unsigned seg_start;
+unsigned seg_size;
 long reloc_off;
 unsigned short seg_base;
 int is_text;
+int in_text;                    /* the section being copied is text */
 FILE *dest;
 unsigned short reloc_base;      /* offset to add to pos for -r relocations */
 {
     static unsigned char cbuf[WINSZ];
     long obase;
-    int done, want;
+    unsigned done, want;
 
     if (seg_size == 0)
         return;
@@ -2714,7 +3144,7 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
         /* it fits: one read, patch it, one write */
         if (fread(segbuf, 1, seg_size, obj->fp) != seg_size)
             error("read error");
-        apply_relocs(obj, reloc_off, seg_size, seg_base, is_text, reloc_base);
+        apply_relocs(obj, reloc_off, seg_size, seg_base, is_text, in_text, reloc_base);
         if (!is_text)
             patch_lnksyms(obj, seg_size);
         if (fwrite(segbuf, 1, seg_size, dest) != seg_size)
@@ -2747,7 +3177,7 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
     winbase = -1;
     windirty = 0;
 
-    apply_relocs(obj, reloc_off, seg_size, seg_base, is_text, reloc_base);
+    apply_relocs(obj, reloc_off, seg_size, seg_base, is_text, in_text, reloc_base);
     if (!is_text)
         patch_lnksyms(obj, seg_size);
 
@@ -2759,6 +3189,9 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
         error("seek error");
 }
 
+/*
+ * Pass 2: write output file
+ */
 /*
  * Write n zero bytes.  This is what fills the gap a placed object leaves
  * between itself and the segment before it, so the loader's one
@@ -2781,9 +3214,6 @@ int n;
     }
 }
 
-/*
- * Pass 2: write output file
- */
 void
 pass2_output()
 {
@@ -2819,7 +3249,11 @@ pass2_output()
      * -r output is not a program.  It is a relocatable object to be
      * linked again, and it gets 0644 like any other .o.
      */
+#ifdef linux
+    close(creat(outfile, rflag ? 0600 : 0700));	/* host: no group bits */
+#else
     close(creat(outfile, rflag ? 0644 : 0755));
+#endif
 
     /*
      * "w+b", not "wb": a segment too big to hold is copied out and
@@ -2830,13 +3264,6 @@ pass2_output()
     if (outfp == NULL)
         error2("cannot create", outfile);
 
-    /* write header */
-    write_byte(MAGIC);
-    config = CONF_LITTLE | ((symlen - 1) / 2);
-    if (!rflag)
-        config |= CONF_NORELO;
-    write_byte(config);
-    write_word(sflag ? 0 : num_globals * (symlen + 3));   /* symtab size */
     /*
      * A placed object can open a gap in the data that the bss must
      * precede (see pass1_layout).  The data stream then runs through
@@ -2859,30 +3286,39 @@ pass2_output()
                 data_extent = high_end;
         }
     }
-    write_word(total_text);
-    if (rflag) {
-        write_word(total_data);
-        write_word(total_bss);
-    } else {
-        /*
-         * bss is folded into data: the zero bytes are emitted below,
-         * so exec() reads them into FULL pages instead of leaving them
-         * GROW.  The original toolchain wrote bss: 0; the kernel only
-         * nails down what is in the file, so a separate bss stays GROW
-         * and is swept up (and clobbered) by the first sbrk that moves
-         * the grow segment.
-         *
-         * A placed object's bss is the exception, and is what the bss
-         * word reports: its bytes are deliberately not in the file, so
-         * the data length stops at the placed data's end and the field
-         * says how much bss follows it.
-         */
-        write_word(data_extent);
-        write_word(placed_bss);
+    if (!rawflag) {
+        /* write header */
+        write_byte(MAGIC);
+        config = CONF_LITTLE | ((symlen - 1) / 2);
+        if (!rflag)
+            config |= CONF_NORELO;
+        write_byte(config);
+        write_word(sflag ? 0 : num_globals * (symlen + 3));   /* symtab size */
+        write_word(total_text);
+        if (rflag) {
+            write_word(total_data);
+            write_word(total_bss);
+        } else {
+            /*
+             * bss is folded into data: the zero bytes are emitted below,
+             * so exec() reads them into FULL pages instead of leaving them
+             * GROW.  The original toolchain wrote bss: 0; the kernel only
+             * nails down what is in the file, so a separate bss stays GROW
+             * and is swept up (and clobbered) by the first sbrk that moves
+             * the grow segment.
+             *
+             * A placed object's bss is the exception, and is what the bss
+             * word reports: its bytes are deliberately not in the file, so
+             * the data length stops at the placed data's end and the field
+             * says how much bss follows it.
+             */
+            write_word(data_extent);
+            write_word(placed_bss);
+        }
+        write_word(0);              /* heap */
+        write_word(text_base);      /* text offset */
+        write_word(data_base);      /* data offset */
     }
-    write_word(0);              /* heap */
-    write_word(text_base);      /* text offset */
-    write_word(data_base);      /* data offset */
 
     /*
      * One pass over the inputs.
@@ -2894,11 +3330,17 @@ pass2_output()
      * and is appended when the text is done, which costs one temporary
      * file and lets the link hold one input at a time.
      */
+#ifdef CPM
+    sprintf(tmpname, "LD$$$M.TMP");
+#else
     sprintf(tmpname, "/tmp/ld%d", getpid());
+#endif
     datafp = fopen(tmpname, "w+b");
     if (datafp == NULL)
         error2("cannot create", tmpname);
+#ifndef CPM
     unlink(tmpname);            /* it lives only as long as the handle */
+#endif
 
     {
         unsigned short cur_text = 0, cur_data = 0;
@@ -2915,7 +3357,7 @@ pass2_output()
                         error("objects out of address order (data)");
                     write_zeros(datafp, obj->text_off - cur_data);
                     copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
-                                 data_base + obj->text_off, 0, datafp,
+                                 data_base + obj->text_off, 0, 1, datafp,
                                  obj->text_off);
                     cur_data = obj->text_off + obj->text_size;
                 }
@@ -2925,7 +3367,7 @@ pass2_output()
                     write_zeros(datafp, obj->data_off - cur_data);
                     copy_segment(obj, 16 + obj->text_size, obj->data_size,
                                  obj->dataRelocOff, data_base + obj->data_off,
-                                 0, datafp, obj->data_off);
+                                 0, 0, datafp, obj->data_off);
                     cur_data = obj->data_off + obj->data_size;
                 }
                 /* bss rides as zeros in the gaps the trailing pass fills */
@@ -2936,7 +3378,7 @@ pass2_output()
                         error("objects out of address order (text)");
                     write_zeros(outfp, obj->text_off - cur_text);
                     copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
-                                 text_base + obj->text_off, 1, outfp,
+                                 text_base + obj->text_off, 1, 1, outfp,
                                  obj->text_off);
                     cur_text = obj->text_off + obj->text_size;
                 }
@@ -2946,7 +3388,7 @@ pass2_output()
                     write_zeros(outfp, obj->data_off - cur_text);
                     copy_segment(obj, 16 + obj->text_size, obj->data_size,
                                  obj->dataRelocOff, text_base + obj->data_off,
-                                 1, outfp, obj->data_off);
+                                 1, 0, outfp, obj->data_off);
                     cur_text = obj->data_off + obj->data_size;
                 }
                 /* bss rides as zeros in the gaps the trailing pass fills */
@@ -2956,7 +3398,7 @@ pass2_output()
                         error("objects out of address order (text)");
                     write_zeros(outfp, obj->text_off - cur_text);
                     copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
-                                 text_base + obj->text_off, 1, outfp,
+                                 text_base + obj->text_off, 1, 1, outfp,
                                  obj->text_off);
                     cur_text = obj->text_off + obj->text_size;
                 }
@@ -2966,7 +3408,7 @@ pass2_output()
                     write_zeros(datafp, obj->data_off - cur_data);
                     copy_segment(obj, 16 + obj->text_size, obj->data_size,
                                  obj->dataRelocOff, data_base + obj->data_off,
-                                 0, datafp, obj->data_off);
+                                 0, 0, datafp, obj->data_off);
                     cur_data = obj->data_off + obj->data_size;
                 }
             }
@@ -3033,6 +3475,14 @@ pass2_output()
             case SEG_BSS:  type = 0x07 | 0x08; break;
             default:       type = 0x08; break;
             }
+            /*
+             * Carry the calling-convention bits through a -r link.
+             * The segment alone rebuilt this byte, so an object folded
+             * by "-ld -r" (the kernel's low.o and the rest) lost the
+             * callee's two bits and the final link then refused every
+             * marked call to a function defined in that module.
+             */
+            type |= s->type & (SF_ARG8 | SF_RET8);
             write_byte(type);
             /*
              * The field in the object file is fixed width and the
@@ -3050,12 +3500,12 @@ pass2_output()
 
     /* write text relocs */
     if (rflag) {
-        write_relocs(text_relocs);
+        write_relocs(&text_relocs);
     }
 
     /* write data relocs */
     if (rflag) {
-        write_relocs(data_relocs);
+        write_relocs(&data_relocs);
     }
 
     fclose(outfp);
@@ -3099,6 +3549,31 @@ print_map()
                 s->seg == SEG_ABS ? 'A' : 'U',
                 s->name);
     }
+}
+
+/*
+ * Case-insensitive prefix test, for the option words that reach the
+ * linker through a CP/M command line: the CCP folds the whole tail to
+ * upper case, so "-Ttext" arrives as "-TTEXT" and "-Sdata" as
+ * "-SDATA".  Comparing without regard to case keeps one spelling of
+ * the option working on both systems.
+ */
+static int
+ci_prefix(s, p)
+char *s;
+char *p;
+{
+    while (*p) {
+        char a = *s++, b = *p++;
+
+        if (a >= 'a' && a <= 'z')
+            a -= 'a' - 'A';
+        if (b >= 'a' && b <= 'z')
+            b -= 'a' - 'A';
+        if (a != b)
+            return 0;
+    }
+    return 1;
 }
 
 unsigned short
@@ -3272,6 +3747,36 @@ char **argv;
     for (i = 1; i < argc; i++) {
         arg = argv[i];
 
+#ifdef CPM
+        /*
+         * There is only one case on a CP/M command line: the CCP
+         * folds it all to upper.  The driver's own spelling is the
+         * lower-case one, but what the linker reads is upper case,
+         * so map the switches back here and give the two that would
+         * collide (-R raw and -r relocatable) separate letters.
+         */
+        if (arg[0] == '-') {
+            switch (arg[1]) {
+            case 'O':
+                arg[1] = 'o';       /* -O <image>: output */
+                break;
+            case 'R':
+                arg[1] = 'r';       /* -R: relocatable */
+                break;
+            case 'X':
+                arg[1] = 'R';       /* -X: raw image, no header */
+                break;
+            case 'L':
+                arg[1] = 'l';       /* -L: link a library */
+                break;
+            case 'S':
+                if (arg[2] == '\0')
+                    arg[1] = 's';   /* -S: strip */
+                break;
+            }
+        }
+#endif
+
         if (arg[0] == '-') {
             switch (arg[1]) {
             case 'v':
@@ -3282,6 +3787,9 @@ char **argv;
                 Vflag++;
                 break;
 
+            case 'R':
+                rawflag = 1;
+                break;
             case 'r':
                 rflag++;
                 break;
@@ -3292,6 +3800,16 @@ char **argv;
 
             case '9':
                 out_symlen = 9;
+                break;
+
+            case 'A':
+                /* -A<image>: resolve undefined symbols from a linked image */
+                if (arg[2])
+                    absfile = &arg[2];
+                else if (++i < argc)
+                    absfile = argv[i];
+                else
+                    usage();
                 break;
 
             case 'o':
@@ -3316,11 +3834,35 @@ char **argv;
             case 'l':
                 /* -l<lib>: find and add library */
                 if (arg[2]) {
+#ifdef CPM
+                    /*
+                     * No search path exists: the 8.3 libraries sit on
+                     * the current drive as LIBC.A, LIBUTIL.A and the
+                     * like, so -lutil means LIBUTIL.A.
+                     */
+                    char libname[16];
+                    int k = 0;
+
+                    libname[k++] = 'L';
+                    libname[k++] = 'I';
+                    libname[k++] = 'B';
+                    {
+                        char *np = &arg[2];
+                        while (*np && k < 11)
+                            libname[k++] = *np++;
+                    }
+                    libname[k++] = '.';
+                    libname[k++] = 'A';
+                    libname[k] = 0;
+                    add_infile(libname, 1);
+                    nfiles++;
+#else
                     char *libpath = findlib(&arg[2]);
                     if (libpath == 0)
                         error2("library not found", &arg[2]);
                     add_infile(libpath, is_archive(libpath));
                     nfiles++;
+#endif
                 } else {
                     usage();
                 }
@@ -3328,14 +3870,14 @@ char **argv;
 
             case 'T':
                 /* -Ttext, -Tdata, -Tbss */
-                if (strncmp(&arg[2], "text", 4) == 0) {
+                if (ci_prefix(&arg[2], "text")) {
                     if (arg[6] == '=')
                         text_base = parse_addr(&arg[7]);
                     else if (++i < argc)
                         text_base = parse_addr(argv[i]);
                     else
                         usage();
-                } else if (strncmp(&arg[2], "data", 4) == 0) {
+                } else if (ci_prefix(&arg[2], "data")) {
                     if (arg[6] == '=')
                         data_base = parse_addr(&arg[7]);
                     else if (++i < argc)
@@ -3343,7 +3885,7 @@ char **argv;
                     else
                         usage();
                     data_set = 1;
-                } else if (strncmp(&arg[2], "bss", 3) == 0) {
+                } else if (ci_prefix(&arg[2], "bss")) {
                     if (arg[5] == '=')
                         bss_base = parse_addr(&arg[6]);
                     else if (++i < argc)
@@ -3362,11 +3904,11 @@ char **argv;
                  * -Shigh: in a final link, park an unplaced data-only
                  * object (a -r -Sdata fold) after bss instead of into the
                  * regular data segment. */
-                if (strncmp(&arg[2], "data", 4) == 0)
+                if (ci_prefix(&arg[2], "data"))
                     seg_fold = SEG_DATA;
-                else if (strncmp(&arg[2], "text", 4) == 0)
+                else if (ci_prefix(&arg[2], "text"))
                     seg_fold = SEG_TEXT;
-                else if (strncmp(&arg[2], "high", 4) == 0)
+                else if (ci_prefix(&arg[2], "high"))
                     high_flag = 1;
                 else
                     usage();
@@ -3434,6 +3976,15 @@ char **argv;
             printf("archive pass %d: added %d objects\n", pass, added);
         }
     } while (added > 0 && has_undefined());
+
+    /*
+     * -A<image>: read the image's symbol table now, after every object
+     * is in.  Doing it earlier would make each name the object defines
+     * look like a name the image shadows, which is the one thing the
+     * read has to be able to tell apart.
+     */
+    if (absfile)
+        read_abssyms(absfile);
 
     /* Pass 1: assign addresses and resolve symbols */
     pass1_layout();

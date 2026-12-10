@@ -30,7 +30,7 @@ ifeq ($(CC),gcc)
 WARNS = -Wall -Werror -pedantic \
 -Wdeclaration-after-statement -Werror=declaration-after-statement \
 -Werror=implicit-function-declaration
-CFLAGS = -m32 -std=c99 -g -O0 $(WARNS) -Dlinux
+CFLAGS = -m32 -std=c99 -g -O0 $(WARNS) -Dlinux -idirafter ../include
 endif
 
 #
@@ -294,6 +294,40 @@ link: stage1/asz stage1/ld stage1/nm stage1/wslib stage1/size
 	@echo "=== Linked stage1 tools ==="
 	@ls -la stage1/asz stage1/ld stage1/nm stage1/wslib stage1/size
 
+
+# CP/M tools.  Same sources, -m cpm: asz and ld use the FILE layer, so
+# they link the full libcpm and take the CP/M stdio layout from
+# CPMDIR/include.  wsobj.o is shared between them.
+COMDIR = comccc
+COMSRCS = asm.c asmz80.c asz.c ld.c wsobj.c
+com-ccc:
+	@mkdir -p $(COMDIR)
+	@set -e; cd $(COMDIR); \
+	for f in $(COMSRCS); do \
+		b=$${f%.c}; \
+		printf "%-12s" "$$b: " ; \
+		if $(CCC) -m cpm -O -c -DCCC -DCPM -i$(CPMDIR)/include \
+			-I.. -I../../include ../$$f > $$b.log 2>&1 \
+			&& [ -f $$b.o ]; then \
+			echo ok; \
+		else echo FAIL; cat $$b.log; exit 1; fi; \
+	done
+	cd $(COMDIR) && $(CCC) -m cpm -S -o asz.com asm.o asmz80.o asz.o wsobj.o \
+		-L$(CPMDIR)/lib -lccc > /dev/null
+	cd $(COMDIR) && $(CCC) -m cpm -S -o ld.com ld.o wsobj.o \
+		-L$(CPMDIR)/lib -lccc > /dev/null
+	cd $(COMDIR) && $(CCC) -m cpm -O -c -DCCC -DCPM -i$(CPMDIR)/include \
+		-I.. -I../../include ../ccc_cpm.c -o ccc.o
+	cd $(COMDIR) && $(CCC) -m cpm -S -o ccc.com ccc.o \
+		-L$(CPMDIR)/lib -lccc > /dev/null
+	@echo "asz.com: `wc -c < $(COMDIR)/asz.com` bytes"
+	@echo "ld.com: `wc -c < $(COMDIR)/ld.com` bytes"
+	@echo "ccc.com: `wc -c < $(COMDIR)/ccc.com` bytes"
+
+com-install: com-ccc
+	@mkdir -p $(CPMDIR)/bin
+	$(INSTALL) $(COMDIR)/asz.com $(COMDIR)/ld.com $(COMDIR)/ccc.com $(CPMDIR)/bin
+
 regression:
 	../../tests/regress.sh --filter src/tools/ $(REGRESS_FLAGS)
 
@@ -310,7 +344,7 @@ man-install:
 	@mkdir -p $(MXDIR)/usr/man/man1
 	$(INSTALL) $(MANPAGES) $(MXDIR)/usr/man/man1
 
-.PHONY: all clean clobber test install stage1 sizecheck link regression man-install
+.PHONY: all clean clobber test install stage1 sizecheck link regression man-install com-ccc com-install
 
 #
 # vim: tabstop=4 shiftwidth=4 noexpandtab:

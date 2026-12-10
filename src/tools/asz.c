@@ -25,6 +25,10 @@
 #include <signal.h>
 #else
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <signal.h>
 #endif
 
 #include "asm.h"
@@ -54,7 +58,7 @@ FILE *inbuffp;
  */
 void
 outbyte(out)
-char out;
+int out;
 {
 
 #ifdef DEBUG
@@ -72,7 +76,7 @@ char out;
  */
 void
 outtmp(tmp)
-char tmp;
+int tmp;
 {
 #ifdef DEBUG
     if (verbose > 4)
@@ -151,7 +155,7 @@ char saw_eof;  /* set when CP/M EOF (^Z) encountered */
 
 extern char pass;
 
-void gripe();
+void gripe(char *);
 
 int
 fillbuf()
@@ -279,23 +283,7 @@ get_line()
 }
 
 /*
- * get the next character that we would read, but don't advance
- */
-unsigned char
-peekchar()
-{
-    unsigned char c;
-
-    c = *lineptr;
-#ifdef DEBUG
-    if (verbose > 5)
-        printf("peekchar: %d \'%c\'\n", c, (c > ' ') ? c : ' ');
-#endif
-    return (c);
-}
-
-/*
- * returns the next character in the source, or -1 if complete
+ * returns the next character in the source, or T_EOF if complete
  */
 unsigned char
 nextchar()
@@ -371,23 +359,6 @@ skipwhite()
  * yesterday reads differently today - it only makes something that
  * was an error into a name.
  */
-char
-alpha(in)
-char in;
-{
-    return (in >= 'A' && in <= 'Z') || (in >= 'a' && in <= 'z')
-        || in == '_' || in == '@';
-}
-
-/*
- * is this a valid inner symbol character (includes '.')
- */
-char
-symchar(in)
-char in;
-{
-    return alpha(in) || (in >= '0' && in <= '9') || in == '.';
-}
 
 /*
  * converts an escaped char into its value
@@ -584,6 +555,7 @@ char **argv;
             switch (*s++) {
 
             case 'n':
+            case 'N':
                 n_flag++;
                 break;
 
@@ -593,21 +565,25 @@ char **argv;
 
 			case '9':
 			case 'm':
+			case 'M':
 				m_flag++;
 				break;
 
 #ifdef DEBUG
 			case 'v':
+			case 'V':
 				verbose++;
 				break;
 #endif
 
             case 'o':
+            case 'O':
                 outfile = *argv++;
                 argc--;
                 break;
 
             case 'l':
+            case 'L':
                 l_flag++;
                 break;
 
@@ -656,12 +632,18 @@ char **argv;
         infp = stdin;
         if (!outfile)
             outfile = "a.out";
+#ifdef CPM
+        sprintf(tmpbuf, "ASZ$$$I.TMP");
+#else
         sprintf(tmpbuf, "/tmp/atmi%d", getpid());
+#endif
         if ((inbuffp = fopen(tmpbuf, "w+b")) == NULL) {
             printf("cannot open tmp input buffer file %s\n", tmpbuf);
             exit(1);
         }
+#ifndef CPM
         unlink(tmpbuf);
+#endif
     }
 
 
@@ -673,19 +655,31 @@ char **argv;
 	}
 #endif
 
+#ifdef CPM
+	sprintf(tmpbuf, "ASZ$$$M.TMP");
+#else
 	sprintf(tmpbuf, "/tmp/atm%d", getpid());
+#endif
     if ((tmpfp = fopen(tmpbuf, "w+b")) == NULL) {
         printf("cannot open tmp file %s\n", tmpbuf);
         exit(1);
     }
+#ifndef CPM
     unlink(tmpbuf);
+#endif
 
+#ifdef CPM
+    sprintf(tmpbuf, "ASZ$$$R.TMP");
+#else
     sprintf(tmpbuf, "/tmp/arl%d", getpid());
+#endif
     if ((relfp = fopen(tmpbuf, "w+b")) == NULL) {
         printf("cannot open tmp file %s\n", tmpbuf);
         exit(1);
     }
+#ifndef CPM
     unlink(tmpbuf);
+#endif
 
     if ((outfp = fopen(outfile, "wb")) == NULL) {
         printf("cannot create output file %s\n", outfile);

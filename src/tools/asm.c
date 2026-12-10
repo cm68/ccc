@@ -22,7 +22,17 @@
 #endif
 
 #include "asm.h"
-#include "wsobj.h"
+#include <obj.h>
+
+/*
+ * segment names and the relocation writer, both in wsobj.c
+ */
+#include <stdlib.h>
+#include <string.h>
+extern char *wsSegNames[];
+extern void wsEncBump();
+extern void wsEncReloc();
+extern void wsEndReloc();
 
 #ifdef DEBUG
 extern char verbose;
@@ -42,13 +52,11 @@ extern int lineNum;
 extern char *infile;
 extern char m_flag;
 
-void asm_reset();
-void assemble();
-unsigned char peekchar();
-unsigned char nextchar();
-void outbyte();
-void outtmp();
-unsigned char operand();
+void asm_reset(void);
+void assemble(void);
+void outbyte(int);
+void outtmp(int);
+unsigned char operand(struct expval *);
 
 /*
  * all token numbers are biased by 0x80, and are unsigned
@@ -108,13 +116,6 @@ unsigned char operand();
 #define T_STR   (T_BIAS + 41)
 #define T_EOF   (T_BIAS + 42)
 #define T_LOCAL (T_BIAS + 43)  /* local label ref: Nf or Nb */
-#define T_SP_D  (T_BIAS + 44)  /* Z280 (SP + dd): stack relative */
-#define T_PC_D  (T_BIAS + 45)  /* Z280 (PC + expr): PC relative (RA) */
-#define T_HL_IX (T_BIAS + 46)  /* Z280 (HL + IX): base index */
-#define T_HL_IY (T_BIAS + 47)  /* Z280 (HL + IY): base index */
-#define T_IX_IY (T_BIAS + 48)  /* Z280 (IX + IY): base index */
-#define T_HL_D  (T_BIAS + 49)  /* Z280 (HL + dd): indexed, 16-bit */
-#define T_USP   (T_BIAS + 50)  /* Z280 user stack pointer */
 
 #ifdef DEBUG
 char *tokname[] = {
@@ -128,7 +129,7 @@ char *tokname[] = {
 };
 #endif
 
-extern char asm_instr();
+extern char asm_instr(char *);
 
 /*
  * operand table
@@ -181,7 +182,6 @@ struct oprnd op_table[] = {
 	{ T_IYL, "iyl" },
 	{ T_I, "i" },
 	{ T_R, "r" },
-	{ T_USP, "usp" },
 	{ 255, "" }
 };
 
@@ -348,7 +348,7 @@ struct { struct symbol s; char pad[1]; } dollarsym[2];
  */
 #define PERMCHUNK   (8 * 129)       /* 1032 */
 
-extern void gripe();
+extern void gripe(char *);
 
 /*
  * A chunk begins with the link to the one before it, so an arena can
@@ -443,6 +443,11 @@ static unsigned short jidx;     /* ordinal of the jump being handled */
 
 void keep_relaxed();
 
+
+/* prototypes for functions defined below */
+void wsEncBump(FILE *, int);
+void wsEncReloc(FILE *, int, int, int);
+void wsEndReloc(FILE *);
 char *
 arena_alloc(a, n)
 struct arena *a;
@@ -451,10 +456,12 @@ unsigned short n;
     char *p;
 
     /*
-     * Even, so the shorts and pointers in what comes back are laid
-     * out the way the compiler expects them.
+     * Even only for the host: its pointers want the alignment.  The
+     * Z80 addresses any byte, so the native build takes n as asked.
      */
+#ifndef CCC
     n = (n + 1) & ~1;
+#endif
 
     if (n > a->left) {
         unsigned short want = n + sizeof(char *);
@@ -618,7 +625,7 @@ struct jump *jumps;
  * local labels - synthetic name architecture
  * hash table mapping label number to pending/last symbols
  */
-struct local_state *local_hash[LOCAL_HASH_SIZE];
+struct local_state *local_hash[LOCAL_HASHSZ];
 int local_seq;
 
 struct symbol *symbols;
@@ -676,11 +683,10 @@ char *name;
     return h & (NSYMHASH - 1);
 }
 
-extern unsigned char skipwhite();
-extern char alpha();
-extern char symchar();
-extern char escape();
-extern struct symbol *sym_update();
+extern unsigned char skipwhite(void);
+extern unsigned char nextchar(void);
+extern char escape(void);
+extern struct symbol *sym_update(char *, int, unsigned, int);
 
 /*
  * convert token to register number
@@ -704,10 +710,10 @@ unsigned char tok;
 	return tok;
 }
 
-extern char match();
-extern unsigned long parsenum();
-extern void gripe();
-extern void gripe2();
+extern char match(char *, char *);
+extern unsigned long parsenum(char *);
+extern void gripe(char *);
+extern void gripe2(char *, char *);
 
 void
 save_symn()
@@ -737,7 +743,7 @@ local_reset()
 
     {
     register struct local_state **bp = local_hash;
-    for (i = LOCAL_HASH_SIZE; i; i--, bp++) {
+    for (i = LOCAL_HASHSZ; i; i--, bp++) {
         for (ls = *bp; ls; ls = next) {
             next = ls->next;
             free(ls);
@@ -759,7 +765,7 @@ int create;
     int h;
     struct local_state *ls;
 
-    h = n % LOCAL_HASH_SIZE;
+    h = n % LOCAL_HASHSZ;
     for (ls = local_hash[h]; ls; ls = ls->next) {
         if (ls->num == n)
             return ls;
@@ -770,7 +776,7 @@ int create;
      * malloc and not the arena: these are the only things here that
      * really are given back - local_reset empties the table between
      * segments - and arena memory cannot be freed one node at a time.
-     * Assembling lib/libu/sbrk.s is what caught it, with glibc saying
+     * Assembling lib/libunix/sbrk.s is what caught it, with glibc saying
      * "free(): invalid pointer" about a block that had never been a
      * malloc block.  There are very few of them; the numbered local
      * labels are all that make one.
@@ -856,10 +862,9 @@ char dir;
     }
 }
 
-extern void get_line();
-extern unsigned char peekchar();
-extern unsigned char nextchar();
-extern void consume();
+extern void get_line(void);
+unsigned char nextchar(void);
+extern void consume(void);
 
 #ifdef DEBUG
 char *tokenname(t)
@@ -1205,8 +1210,8 @@ char *name;
 struct symbol *
 sym_update(name, seg, value, visible)
 char *name;
-short seg;
-unsigned short value;
+int seg;
+unsigned value;
 int visible;
 {
 	struct symbol *sym;
@@ -1233,6 +1238,7 @@ int visible;
 			symhash[h] = sym;
 		}
 		sym->seg = SEG_UNDEF;
+		sym->abi = 0;
 		sym->index = 0xffff;
 		{
 			register char *d = sym->name;
@@ -1312,7 +1318,7 @@ freejumps()
  * this is what we run between assemblies.
  * it should clean out everything.
  */
-extern void io_reset();
+extern void io_reset(void);
 
 void
 asm_reset()
@@ -2042,15 +2048,15 @@ ds()
         gripe("ds requires absolute argument");
     }
     /*
-     * A reservation is a count of bytes, so it cannot be negative.
-     * The word is unsigned, so one that is arrives here as an enormous
-     * positive number and is accepted without comment: c1 emitting
-     * ".ds -6" for an array with no dimension gave the object a bss of
-     * 65530, which every later size is then computed against.  Nothing
-     * downstream can tell that from a real 65530.
+     * A reservation is a count of bytes, and the address space is
+     * sixteen bits, so any count up to 65535 is legal.  A negative
+     * count arrives wrapped: on the host, where int is 32 bits, a
+     * ".ds -6" is 0xfffffffa, above 0xffff and caught here; on the
+     * 16-bit native build it is already 65530, indistinguishable from
+     * a real 65530, so there it is accepted.
      */
-    if (value.num.w > 0x7fff) {
-        gripe("ds count is negative");
+    if (value.num.w > 0xFFFF) {
+        gripe("ds count too large");
         return;
     }
     fill(value.num.w);
@@ -2251,138 +2257,27 @@ have_token:
 			indir++;
 		} else if (cur_token == T_NAME) {
             if (match(token_buf, "hl")) {
-                /*
-                 * (hl) is IR, (hl+ix)/(hl+iy) base-index, or
-                 * (hl+dd) 16-bit indexed.  The first term after a +
-                 * tells a register (BX) from a constant displacement
-                 * (X); read it here for want of token pushback.
-                 */
-                ret = T_HL_D;
-                vp->num.w = 0;
-                c = skipwhite();
-                if (c == '+' || c == '-') {
-                    int first = 1;
-                    while (c == '+' || c == '-') {
-                        char op = c;
-                        int sign = 1;
-                        nextchar();
-                        c = skipwhite();
-                        if (c == '-') {
-                            sign = -1;
-                            nextchar();
-                        } else if (c == '+') {
-                            nextchar();
-                        }
-                        get_token();
-                        if (first && op == '+' && cur_token == T_NAME &&
-                            match(token_buf, "ix")) {
-                            need(')');
-                            return T_HL_IX;
-                        }
-                        if (first && op == '+' && cur_token == T_NAME &&
-                            match(token_buf, "iy")) {
-                            need(')');
-                            return T_HL_IY;
-                        }
-                        if (cur_token == T_NAME) {
-                            struct symbol *sym = sym_fetch(token_buf);
-                            if (sym && sym->seg == SEG_ABS) {
-                                token_val = sym->value;
-                                cur_token = T_NUM;
-                            }
-                        }
-                        if (cur_token != T_NUM)
-                            gripe("index displacement must be constant");
-                        i = sign * token_val;
-                        if (op == '-')
-                            vp->num.w -= i;
-                        else
-                            vp->num.w += i;
-                        c = skipwhite();
-                        first = 0;
-                    }
-                } else {
-                    ret = T_HL_I;
-                }
                 need(')');
-                return ret;
+                return T_HL_I;
             } else if (match(token_buf, "c")) {
                 need(')');
                 return T_C_I;
+            } else if (match(token_buf, "sp")) {
+                need(')');
+                return T_SP_I;
             } else if (match(token_buf, "bc")) {
                 need(')');
                 return T_BC_I;
             } else if (match(token_buf, "de")) {
                 need(')');
                 return T_DE_I;
-            } else if (match(token_buf, "ix") || match(token_buf, "iy") ||
-                       match(token_buf, "sp")) {
+            } else if (match(token_buf, "ix") || match(token_buf, "iy")) {
 				/*
-				 * (ix+d) (ix-d) (iy+d) (iy-d) and the Z280's
-				 * (sp+dd): indexed / stack-relative with a constant
-				 * displacement.  Handle expressions like (ix+1+-2)
-				 * = (ix-1); populate displacement and eat ')'.
+				 * (ix+d) (ix-d) (iy+d) (iy-d)
+				 * handle expressions like (ix+1+-2) = (ix-1)
+				 * populate displacement and eat ')'
 				 */
-				if (token_buf[0] == 'i' && token_buf[1] == 'x') {
-					/*
-					 * (ix) is base-index (ix+iy) or short-index
-					 * (ix+d).  A '+' whose first term is the
-					 * register iy is BX; anything else is a
-					 * constant displacement.  Read it here so the
-					 * two can be told apart without token pushback.
-					 */
-					ret = T_IX_D;
-					vp->num.w = 0;
-					c = skipwhite();
-					if (c == '+' || c == '-') {
-						int first = 1;
-						while (c == '+' || c == '-') {
-							char op = c;
-							int sign = 1;
-							nextchar();
-							c = skipwhite();
-							if (c == '-') {
-								sign = -1;
-								nextchar();
-							} else if (c == '+') {
-								nextchar();
-							}
-							get_token();
-							if (first && op == '+' &&
-							    cur_token == T_NAME &&
-							    match(token_buf, "iy")) {
-								need(')');
-								return T_IX_IY;
-							}
-							if (cur_token == T_NAME) {
-								struct symbol *sym =
-								    sym_fetch(token_buf);
-								if (sym && sym->seg == SEG_ABS) {
-									token_val = sym->value;
-									cur_token = T_NUM;
-								}
-							}
-							if (cur_token != T_NUM)
-								gripe("index displacement must be constant");
-							i = sign * token_val;
-							if (op == '-')
-								vp->num.w -= i;
-							else
-								vp->num.w += i;
-							c = skipwhite();
-							first = 0;
-						}
-					} else {
-						ret = T_IX_I;
-					}
-					need(')');
-					return ret;
-				}
-				if (token_buf[0] == 's') {
-					ret = T_SP_D;
-				} else {
-					ret = token_buf[1] == 'x' ? T_IX_D : T_IY_D;
-				}
+				ret = token_buf[1] == 'x' ? T_IX_D : T_IY_D;
 				vp->num.w = 0;
 				c = skipwhite();
 				if ((c == '+') || (c == '-')) {
@@ -2421,65 +2316,10 @@ have_token:
 					}
 				} else {
 					/* no displacement - convert to indirect */
-					if (token_buf[0] == 's')
-						ret = T_SP_I;
-					else
-						ret = (ret == T_IX_D) ? T_IX_I : T_IY_I;
+					ret = (ret == T_IX_D) ? T_IX_I : T_IY_I;
 				}
 				need(')');
             	return ret;
-			} else if (match(token_buf, "pc")) {
-				/*
-				 * (pc + expr): Z280 PC-relative (RA).  A number is
-				 * a literal displacement from the next instruction;
-				 * a symbol is an address, and the encoder swizzles
-				 * it into sym - (next instruction).  Store the two
-				 * the way a plain operand does - sym plus a numeric
-				 * offset - so the encoder can tell which it has.
-				 */
-				ret = T_PC_D;
-				vp->num.w = 0;
-				vp->sym = 0;
-				c = skipwhite();
-				if (c == '+' || c == '-') {
-					while (c == '+' || c == '-') {
-						char op = c;
-						int sign = 1;
-						nextchar();  /* consume +/- */
-						c = skipwhite();
-						/* handle signed number like +-2 */
-						if (c == '-') {
-							sign = -1;
-							nextchar();
-						} else if (c == '+') {
-							nextchar();
-						}
-						get_token();
-						if (cur_token == T_NUM) {
-							i = sign * token_val;
-						} else if (cur_token == T_NAME) {
-							struct symbol *sym = sym_fetch(token_buf);
-							if (sign < 0) {
-								gripe("PC-relative symbol cannot be negated");
-							}
-							if (!sym)
-								sym = sym_update(token_buf, SEG_UNDEF, 0, 0);
-							if (vp->sym && vp->sym != sym)
-								gripe("PC-relative takes one symbol");
-							vp->sym = sym;
-							i = 0;
-						} else {
-							gripe("expected number or symbol after +");
-						}
-						if (op == '-')
-							vp->num.w -= i;
-						else
-							vp->num.w += i;
-						c = skipwhite();
-					}
-				}
-				need(')');
-				return ret;
 			} else {
 				indir++;
 				/* fall through */
@@ -2719,6 +2559,35 @@ assemble()
 						else
 							break;
 					}
+					consume();
+					continue;
+				}
+
+				/*
+				 * .abi <name>,<bits>
+				 *
+				 * The calling-convention bits for a function the
+				 * compiler defined: 1 = first parameter is 8-bit
+				 * (passed in A), 2 = return is 8-bit (in A).  They
+				 * ride in the free high bits of the object symbol's
+				 * flag byte, where ld reads them to check every call
+				 * site the compiler marked.
+				 */
+				if (match(token_buf, "abi")) {
+					struct symbol *as;
+
+					get_token();
+					if (cur_token != T_NAME)
+						gripe("expected symbol");
+					as = sym_fetch(token_buf);
+					if (!as)
+						as = sym_update(token_buf, SEG_UNDEF, 0, 1);
+					need(',');
+					get_token();
+					if (cur_token != T_NUM)
+						gripe("expected number");
+					if (as)
+						as->abi = token_val & 3;
 					consume();
 					continue;
 				}
@@ -3097,6 +2966,7 @@ assemble()
 		default:
 			break;
 		}
+		type |= (sym->abi & 3) << 4;
 
 #ifdef DEBUG
 		if (verbose > 3) {

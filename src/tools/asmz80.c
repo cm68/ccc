@@ -29,7 +29,6 @@
 #define IEXCH       14
 #define IINTMODE    15
 #define ILOAD       16
-#define IEI         17
 #define IEND        0
 
 /* arithmetic sub-types */
@@ -57,17 +56,13 @@ struct instruct isr_table[] = {
 	{ IBASIC, "ccf", 0x3F, 0 },
 	{ IBASIC, "halt", 0x76, 0 },
 	{ IBASIC, "exx", 0xD9, 0 },
-	/* di/ei take an optional Z280 interrupt mask: opcode = plain,
-	 * arg = the ED second byte for the masked form */
-	{ IEI, "di", 0xF3, 0x7E },
-	{ IEI, "ei", 0xFB, 0x7F },
-
+	{ IBASIC, "di", 0xF3, 0 },
+	{ IBASIC, "ei", 0xFB, 0 },
+	
 	/* extended basic instructions */
 	{ IBASIC_EXT, "neg", 0x44, 0xED },
 	{ IBASIC_EXT, "retn", 0x44, 0xED },
 	{ IBASIC_EXT, "reti", 0x4D, 0xED },
-	{ IBASIC_EXT, "retil", 0x55, 0xED },
-	{ IBASIC_EXT, "pcache", 0x65, 0xED },
 	{ IBASIC_EXT, "rrd", 0x67, 0xED },
 	{ IBASIC_EXT, "rld", 0x6F, 0xED },
 	{ IBASIC_EXT, "ldi", 0xA0, 0xED },
@@ -148,7 +143,7 @@ struct instruct isr_table[] = {
 	
 	/* load instructions */
 	{ ILOAD, "ld", 0x00, 0x00 },
-
+	
 	{ IEND, "", 0x00, 0x00}
 };
 
@@ -201,31 +196,24 @@ struct instruct isr_table[] = {
 #define T_R     (T_BIAS + 41)
 
 /* External functions from asm.c */
-extern void need();
-extern unsigned char operand();
-extern void emitbyte();
-extern void emit_exp();
-extern void emit_imm();
-extern unsigned char tok2reg();
-extern char match();
-extern void gripe();
+extern void need(unsigned char);
+extern unsigned char operand(struct expval *);
+extern void emitbyte(unsigned char);
+extern void emit_exp(unsigned short, struct expval *);
+extern void emit_imm(struct expval *);
+extern unsigned char tok2reg(unsigned char);
+extern char match(char *, char *);
+extern void gripe(char *);
+extern void gripe2(char *, char *);
 extern unsigned short cur_address;
 extern char pass;
 extern char no_relax;
-extern void add_jump();
-extern int is_relaxed();   /* the jump add_jump has just counted */
-extern unsigned char peekchar();
-extern unsigned char skipwhite();
+extern void add_jump(unsigned short, struct symbol *, unsigned short, unsigned char);
+extern int is_relaxed(void);   /* the jump add_jump has just counted */
+extern unsigned char skipwhite(void);
 
 #define T_NUM   (T_BIAS + 43)
 #define T_C_I   (T_BIAS + 36)
-#define T_SP_D  (T_BIAS + 44)	/* Z280 (SP + dd): stack relative */
-#define T_PC_D  (T_BIAS + 45)	/* Z280 (PC + expr): PC relative (RA) */
-#define T_HL_IX (T_BIAS + 46)	/* Z280 (HL + IX): base index */
-#define T_HL_IY (T_BIAS + 47)	/* Z280 (HL + IY): base index */
-#define T_IX_IY (T_BIAS + 48)	/* Z280 (IX + IY): base index */
-#define T_HL_D  (T_BIAS + 49)	/* Z280 (HL + dd): indexed, 16-bit */
-#define T_USP   (T_BIAS + 50)	/* Z280 user stack pointer */
 
 /*
  * store indirect
@@ -817,7 +805,8 @@ static char
 do_call(isr)
 struct instruct *isr;
 {
-	unsigned char arg;
+	unsigned char arg, op;
+	int callbits;
 	struct expval value;
 
 	arg = operand(&value);
@@ -825,11 +814,45 @@ struct instruct *isr;
 	if (arg == T_C) arg = T_CR;  /* 'c' means carry, not register C */
 	if (arg == 1) arg = T_CR;
 	if (arg >= T_NZ && arg <= T_M) {
-		emitbyte(isr->opcode + ((arg - T_NZ) << 3));
+		op = isr->opcode + ((arg - T_NZ) << 3);
 		need(',');
 		operand(&value);  /* get the address */
+		/*
+		 * A local target is resolved in this object: the assembler
+		 * knows the callee's .abi bits, so the convention check
+		 * the marker exists for can be made here, and a match
+		 * emitted as an ordinary call.  The linker cannot make it
+		 * for a local - the relocation is a segment one and the
+		 * object carries no symbol for the callee - so a marker
+		 * left here would become CALL PO/PE/P at run time.
+		 *
+		 * po, pe and p are reserved for this; the other
+		 * conditional calls are real conditions and stay as they
+		 * are, but a local callee still has to agree with the
+		 * ordinary convention.
+		 */
+		if (pass && value.sym && value.sym->index == 0xffff) {
+			if (op == 0xE4)
+				callbits = 3;
+			else if (op == 0xEC)
+				callbits = 1;
+			else if (op == 0xF4)
+				callbits = 2;
+			else
+				callbits = 0;
+			if (callbits != (value.sym->abi & 3))
+				gripe2("call ABI mismatch: ",
+				    value.sym->name);
+			if (callbits > 0)
+				op = isr->arg;	/* ordinary call */
+		}
+		emitbyte(op);
 		emit_exp(2, &value);
 	} else if (arg == T_PLAIN) {
+		/* a local callee still has to be the ordinary convention */
+		if (pass && value.sym && value.sym->index == 0xffff &&
+		    (value.sym->abi & 3) != 0)
+			gripe2("call ABI mismatch: ", value.sym->name);
 		emitbyte(isr->arg);
 		emit_exp(2, &value);
 	} else
@@ -924,24 +947,6 @@ struct instruct *isr;
 	return 0;
 }
 
-/*
- * Z280 EI/DI with an optional interrupt mask.  A bare ei/di is the
- * Z80 form; with a mask it is ED 7F/7E <mask>.
- */
-static char
-do_ei(isr)
-struct instruct *isr;
-{
-	unsigned char arg;
-	struct expval value;
-
-	arg = operand(&value);
-	if (arg != 255)
-		return 1;
-	emitbyte(isr->opcode);
-	return 0;
-}
-
 static char
 do_exch(isr)
 struct instruct *isr;
@@ -1007,10 +1012,6 @@ struct instruct *isr;
 		emitbyte(isr->arg);
 		break;
 
-	case 3:
-		emitbyte(0x4E);
-		break;
-
 	default:
 		return 1;
 	}
@@ -1068,7 +1069,7 @@ struct instruct *isr;
 	return 0;
 }
 
-static char (*isr_handlers[])() = {
+static char (*isr_handlers[])(struct instruct *) = {
 	0,
 	do_basic,
 	do_basic_ext,
@@ -1085,8 +1086,7 @@ static char (*isr_handlers[])() = {
 	do_out,
 	do_exch,
 	do_intmode,
-	do_load,
-	do_ei
+	do_load
 };
 
 /*
@@ -1100,6 +1100,16 @@ asm_instr(in)
 char *in;
 {
 	register struct instruct *isr;
+
+	/*
+	 * Every mnemonic in isr_table begins with a lowercase letter.
+	 * A label - and compiler output is mostly labels: "L1024",
+	 * "_f2", "_cinit.3" - never does, so one test settles the
+	 * whole table for the common case.  The loop is what remains
+	 * for the names that could be instructions.
+	 */
+	if (*in < 'a' || *in > 'z')
+		return 0;
 
 	/*
 	 * The first character decides sixty-eight of the sixty-nine.
