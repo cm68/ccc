@@ -74,10 +74,12 @@ MXDIRS = cpp pass1 pass2 peep tools
 micronix: all
 	@for d in $(MXDIRS); do $(SUBMAKE) -C $$d mx-install || exit 1; done
 
-# The same four as CP/M .com images, into destcpm/bin.  c1 does not fit
-# in the TPA - see RUNTIME.md - so this builds what it can and says
-# what it could not.  tools has no com build, so this list is the four
-# passes and not MXDIRS.
+# The same four as CP/M .com images, into destcpm/bin.  All four fit a
+# 62K TPA: pass2's table is the compact form and pass1's ledgers are
+# sized for the CP/M image.  "TPA=0xf900 make selfhost" is the gate -
+# it compiles the whole compiler source with these images and compares
+# every .x/.ast/.dat/.s against the host.  tools has no com build yet,
+# so this list is the four passes and not MXDIRS.
 COMDIRS = cpp pass1 pass2 peep
 cpm: all
 	@for d in $(COMDIRS); do $(SUBMAKE) -C $$d com-install || exit 1; done
