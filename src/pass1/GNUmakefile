@@ -244,7 +244,7 @@ com-ccc: $(GENERATED)
 		else echo FAIL; cat $$b.log; exit 1; fi \
 	done
 	cd comccc && $(CCC) -m cpm -S -o c0.com $$(ls *.o 2>/dev/null) \
-		-L$(CPMDIR)/lib -lccc > /dev/null
+		$(CPMDIR)/lib/libcpmp.a -L$(CPMDIR)/lib -lccc > /dev/null
 	@echo "c0.com: `wc -c < comccc/c0.com` bytes"
 
 com-install: com-ccc
