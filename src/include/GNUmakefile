@@ -49,6 +49,14 @@ target-install:
 	$(INSTALL) sys/*.h $(CPMDIR)/lib/include/sys
 	$(INSTALL) sys/*.h $(HOSTDIR)/usr/include/sys
 	$(INSTALL) sys/*.h $(HOSTDIR)/lib/include/sys
+	#
+	# CP/M's FILE layout is its own.  The generic stdio.h is the
+	# Micronix one; the CP/M layouts get the cpm/include/stdio.h
+	# over the copy, so -m cpm finds the right structure.
+	#
+	$(INSTALL) ../cpm/include/stdio.h $(CPMDIR)/include/stdio.h
+	$(INSTALL) ../cpm/include/stdio.h $(CPMDIR)/lib/include/stdio.h
+	$(INSTALL) ../cpm/include/stdio.h $(HOSTDIR)/lib/include/stdio.h
 
 install: target-install
 

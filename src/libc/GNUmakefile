@@ -46,7 +46,7 @@ include ../../GNUmakefile.inc
 
 .SUFFIXES:
 
-SRCS = abs.s allsh.s alrsh.s asallsh.s asalrsh.s asar.s strdup.s exit.s \
+SRCS = abs.s allsh.s alrsh.s asallsh.s asalrsh.s asar.s strdup.s \
 	asdiv.s asladd.s asland.s asll.s asllrsh.s aslmul.s \
 	aslor.s aslr.s aslsub.s aslxor.s asmod.s asmul.s \
 	atoi.s bitfield.s blkclr.s bmove.s csv.s brelop.s \

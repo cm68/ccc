@@ -1,56 +1,44 @@
 #
-# cp/m system call Library Makefile
-# Builds the cp/m call library
+# libcpm - the CP/M runtime and startup object
 #
-# One build area, ccc/ - see libc/Makefile.  The zc3/ area beside
-# it was the Hi-Tech bootstrap and is gone.
-# CC is deliberately unused: the top level drives everything with
-# CC=gcc on the command line, and these are target runtime sources.
+# libcpm/GNUmakefile (ccc tree)
+#
+# The pass runtime, not a general CP/M C library: open/create/read/
+# write/seek/close, sbrk, exit and the signal/alarm stubs, plus the
+# buffered stdio the tools need.  The CP/M-specific stdio.h is the one
+# in cpm/include; the rest of the headers are the tree's usual set.
+#
+# libcpmp.a is the same file layer with the drive/user idiom compiled
+# out.  c0 and c1 open only the driver's CCCn files on the current
+# drive, and on a 62K TPA the few hundred bytes it costs are the
+# difference between c1 building fold.c and not.  The full libcpm.a is
+# for the driver, the tools and pass0, which do handle include drives.
 #
 
 ARCHIVE = libcpm.a
+ARCHIVE_MIN = libcpmp.a
 
 # The .s files here are sources, so CRUFTASM is deliberately absent.
 include ../../GNUmakefile.inc
 
 .SUFFIXES:
 
-# fakecpcl.s was a stub __cpm_clean for when cleanup.c didn't compile
-SRCS = bdos.s bdoshl.s exec.s execl.s exit.s _exit.s \
-	fgetc.s getargs.s getuid.s # zrrtcpm.s fakecpcl.s
+SRCS = p1cpm_s.s
+CSRCS = p1cpm.c p1drv.c stdio.c
 
-CSRCS = abort.c chmod.c cleanup.c close.c creat.c dup.c \
-	fcbname.c fseek.c getargs.c getfcb.c getch.c isatty.c \
-	open.c read.c rename.c seek.c seekraw.c signal.c stat.c time.c \
-	unlink.c write.c \
-	perror.c sys_err.c
-#
-# perror.c and sys_err.c were sitting here unbuilt; sys_err.c carries
-# errno and the message table perror prints from, which is libu's
-# errno.s on the other side.  seekraw.c is the 16-bit seek the
-# compiler passes use, wrapping the lseek that maintains the fcb's
-# read/write pointer - CP/M has no seek call of its own.
-
-# One build area, ccc/, holding the runtime this compiler built.
-# There was a zc3/ area beside it once, the same sources built by
-# Hi-Tech C so a ccc-built program could link a runtime known to
-# work.  That was the bootstrap and the bootstrap is finished: ccc
-# builds its own runtime and nothing here needs another compiler.
-# One build area now.  There were two while Hi-Tech C was
-# bootstrapping this runtime, one archive per compiler, and a TC=
-# sub-make to build the object list twice.  With a single compiler
-# the indirection bought nothing.
 BUILD = z80
 OBJS = $(addprefix $(BUILD)/,$(SRCS:.s=.o) $(CSRCS:.c=.o))
+MINOBJS = $(BUILD)/p1cpmp.o $(BUILD)/p1cpm_s.o
 
-all: $(BUILD)/$(ARCHIVE) $(BUILD)/crtcpm.o
+all: $(BUILD)/$(ARCHIVE) $(BUILD)/crtcpm.o $(BUILD)/$(ARCHIVE_MIN)
 
-# Rebuilt when the compiler changes: these objects exist to be run,
-# and a codegen fix that leaves stale ones behind reads as a fix that
-# did not work.  An afternoon went into one that had.
+#
+# -i cpm/include first: only stdio.h lives there, and it must be the
+# CP/M FILE layout.  -I ../include finds the rest of the headers.
+#
 $(BUILD)/%.o: %.c $(CCDEP)
 	@mkdir -p $(BUILD)
-	cd $(BUILD) && $(CCC) -O -I../../include -c ../$<
+	cd $(BUILD) && $(CCC) -m cpm -O -i../../cpm/include -I../../include -c ../$<
 
 $(BUILD)/%.o: %.s
 	@mkdir -p $(BUILD)
@@ -60,24 +48,35 @@ $(BUILD)/$(ARCHIVE): $(OBJS)
 	rm -f $@
 	$(LIB) -cr $@ $(OBJS)
 
-# The CP/M startup object - see libu/Makefile.
 $(BUILD)/crtcpm.o: crtcpm.s
 	@mkdir -p $(BUILD)
 	$(AS) $< -o $@
+
+$(BUILD)/p1cpmp.o: p1cpm.c $(CCDEP)
+	@mkdir -p $(BUILD)
+	cd $(BUILD) && $(CCC) -m cpm -O -DCPM_NOUSER \
+		-i../../cpm/include -I../../include -c ../p1cpm.c -o p1cpmp.o
+
+$(BUILD)/$(ARCHIVE_MIN): $(MINOBJS)
+	rm -f $@
+	$(LIB) -cr $@ $(MINOBJS)
 
 target-install: all
 	@mkdir -p $(CPMDIR)/lib $(MXDIR)/lib $(HOSTDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(BUILD)/crtcpm.o $(CPMDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(BUILD)/crtcpm.o $(MXDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(BUILD)/crtcpm.o $(HOSTDIR)/lib
+	$(INSTALL) $(BUILD)/$(ARCHIVE_MIN) $(CPMDIR)/lib
+	$(INSTALL) $(BUILD)/$(ARCHIVE_MIN) $(MXDIR)/lib
+	$(INSTALL) $(BUILD)/$(ARCHIVE_MIN) $(HOSTDIR)/lib
 install: target-install
 
 clean:
-	rm -rf $(BUILD) zc3 ccc
+	rm -rf $(BUILD)
 	rm -f $(CRUFT) $(CRUFTASMGEN)
 
 clobber: clean
-	rm -f $(ARCHIVE) $(CRUFTLOG)
+	rm -f $(ARCHIVE) $(ARCHIVE_MIN) $(CRUFTLOG)
 	rm -rf $(CRUFTDIRS)
 
 regression:
@@ -85,4 +84,4 @@ regression:
 
 .PHONY: all install target-install clean clobber regression
 
-# vim: tabstop=4 shiftwidth=4 noexpandtab:
+# vim: set tabstop=4 shiftwidth=4 noexpandtab:

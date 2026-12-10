@@ -27,12 +27,10 @@ SUBMAKE = $(MAKE) CC=$(CC) TOP=$(TOP)
 # and no half-built directory left behind to confuse the next build.
 # Putting it back is the same edit in reverse.
 #
-# CP/M is tabled, so cpm3 is out of HOSTDIRS and libcpm is out of
-# TARGETDIRS.  What that costs while it is out: desthost/lib gets no
-# libcpm.a or crtcpm.o, so "ccc -m cpm" cannot link, and the "cpm",
-# "selfcheck", "selfhost" and "libcheck" targets below all want a
-# CP/M runtime that will not be there.  They are left in place because
-# tabled is not deleted.
+# The CP/M runtime is back in TARGETDIRS.  The CP/M driver, the CP/M
+# tools and the cpm3 simulator are not in HOSTDIRS yet; the CP/M target
+# is being brought back up from the ccc tree, and the old tabled bits
+# stay out until they are ported and tested.
 #
 
 # Host: what runs on the build machine, installed into unix/.  ccclib
@@ -42,8 +40,7 @@ HOSTDIRS = ccclib cpp pass1 pass2 peep tools
 
 # Target: the Z80 runtime, compiled by the compiler the host phase
 # just installed, into micronix/.
-TARGETDIRS = include ccclib libc libu libf
-# tabled: libcpm
+TARGETDIRS = include ccclib libc libu libf libcpm
 
 #
 # The order is forced.  The runtime is compiled BY this compiler -

@@ -10,27 +10,21 @@ start:
 	ld		sp,hl			; and put the stack right below it
 
 ;
-; This targets CP/M 3.  The passes are large enough that they need the
-; TPA a banked CP/M 3 gives - c1 runs past where a 2.2 BDOS sits - so
-; check the version before doing anything else and say so plainly.
-; Loading over the resident system and finding out later is not a
-; failure anyone can read.
+; Startup is version-agnostic.  The one CP/M 3 feature it wants is the
+; error mode, and that is skipped on 2.2, which has no such call.  A
+; .com must not refuse to load for want of CP/M 3: the calls in libcpm
+; fail soft where 2.2 has no equivalent, and the passes that genuinely
+; need the TPA of a banked CP/M 3 are the exception, not the rule.
 ;
 ; Neither of the calls below touches the DMA buffer at 0080h, so the
 ; command tail is still there for the argv code further down.  A disk
 ; call here would have eaten it.
 ;
-	ld		c,12			; get version: l = 30h or better
-	call	0005h			; for CP/M 3
+	ld		c,12			; get version
+	call	0005h
 	ld		a,l
 	cp		030h
-	jr		nc,iscpm3
-	ld		c,9				; print string, '$' terminated
-	ld		de,badver
-	call	0005h
-	jp		0000h			; warm boot
-
-iscpm3:
+	jr		c,noerrmode		; 2.2 has no error mode to set
 ;
 ; Hand disk errors back to the program.  The default mode prints the
 ; BDOS's own message over whatever we were saying and terminates us
@@ -40,6 +34,8 @@ iscpm3:
 	ld		c,45			; set error mode
 	ld		e,0ffh			; return, do not display or terminate
 	call	0005h
+
+noerrmode:
 
 	ld		de,__Lbss		; clear bss
 	or		a
@@ -114,20 +110,27 @@ nobss:
 	djnz	2b				; loop for cmd bytes
 
 6:
-	push	hl
+	push	hl			; the first word pointer
 
+;
+;	main(argc, argv): the first argument rides in HL and the
+;	second is on the stack, directly below the return address -
+;	the same shape crt0.s gives it.  The argv vector itself is the
+;	pointer array just built on the stack, terminator and all, and
+;	it stays there for the life of the program.
+;
 	ld		hl,0
-	add		hl,sp
-	push	hl
-	push	bc
-
+	add		hl,sp			; hl = &argv[0]
+	ex		de,hl
+	push	de			; argv, the stack argument
+	ld		h,b			; argc, the first argument
+	ld		l,c
 	call	_main			; exit(main(argc, argv))
 	push	hl
 	call	_exit
 	jp		0000h
 
 	.data
-badver:	.db		"needs CP/M 3",13,10,"$"
 
 ;
 ; these symbols are filled out by the linker
