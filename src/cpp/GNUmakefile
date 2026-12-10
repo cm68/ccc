@@ -300,12 +300,13 @@ mx-install: mx-ccc
 # turns the calls into BDOS calls, and the driver strips the object
 # header so what is left is what CP/M loads at 0x100.
 #
-# libcpmp, the pass-only runtime, and not the full libcpm.  The
-# difference is 550 bytes of image, and on asm.c - the largest source
-# the assembler has to compile - that is the difference between the
-# heap reaching the end of the file and dying three hundred tokens
-# short at a 62K TPA.  pass0 opens files with open/read and writes the
-# console with write; it never names a FILE.
+# The full libcpm, not the pass-only libcpmp: pass0 is the pass that
+# opens the source's includes, and on CP/M those are named by drive -
+# "-IC:" and the like - which the minimal runtime compiles out.  The
+# 550 bytes that costs are paid back in cpp.h: the CP/M build uses
+# 64-byte path names, a 16-entry include list and a 128-byte symbol
+# buffer.  Those are image bytes, and the heap starts above them, so
+# they come straight off what asm.c has to run in.
 com-ccc: $(GENERATED)
 	@mkdir -p comccc
 	@set -e; cd comccc ; \
@@ -319,7 +320,7 @@ com-ccc: $(GENERATED)
 		else echo FAIL; cat $$b.log; exit 1; fi \
 	done
 	cd comccc && $(CCC) -m cpm -S -o cpp.com $$(ls *.o 2>/dev/null) \
-		$(CPMDIR)/lib/libcpmp.a -L$(CPMDIR)/lib -lccc > /dev/null
+		-L$(CPMDIR)/lib -lccc > /dev/null
 	@echo "cpp.com: `wc -c < comccc/cpp.com` bytes"
 
 com-install: com-ccc

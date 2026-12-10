@@ -25,7 +25,7 @@ int lineno;                 /* line number for error messages */
 char *filename;             /* current file name */
 char column;                /* 0=after newline, 1=first char, 2=other */
 char nextcol = 0;
-char namebuf[128];
+char namebuf[CPMPATHLEN];
 
 /*
  * the formal definition of offset is the first unread character.

@@ -30,13 +30,17 @@ char *curFile;
 int lineNo;
 char exitCode = 0;
 char noLineMarkers = 0;  /* -N flag: suppress LINENO/NEWLINE in .x */
-static char idFile[128]; /* the sidecar's name */
+static char idFile[CPMPATHLEN]; /* the sidecar's name */
 #ifdef DEBUG
 short verbose;
 #endif
 
 /* Include path list */
+#ifdef CPM
+#define MAX_INCLUDES 16
+#else
 #define MAX_INCLUDES 32
+#endif
 char *includePaths[MAX_INCLUDES];
 unsigned char numIncludes = 0;
 
@@ -163,7 +167,7 @@ process(char *sourcefile)
     emitToken(E_O_F);
 }
 
-char lexFile[128];
+char lexFile[CPMPATHLEN];
 #ifndef CPM
 /*
  * The .i name.  Only -p and -E use it, and both of those hand over to
@@ -172,7 +176,7 @@ char lexFile[128];
  * reads is a hundred and twenty-eight bytes off the heap, and the heap
  * is what decides whether a source compiles on the 64K machine.
  */
-char ppFile[128];
+char ppFile[CPMPATHLEN];
 #endif
 
 int

@@ -65,8 +65,21 @@ typedef unsigned long dword;
  * half-block reads cost a few extra syscalls and no correctness.
  */
 #define TBSIZE 256
+/*
+ * On CP/M the image has to leave the heap room for the source.
+ * pass0's own buffers are part of the image and the heap starts above
+ * them, so every byte here is a byte the 62K TPA does not have.  The
+ * host and Micronix builds can keep the wider ones.
+ */
+#ifdef CPM
+#define MACBUF 512          /* macro line/expansion buffer - see macbuf_init */
+#define STRBUFSIZE 128      /* string/symbol/identifier buffer */
+#define CPMPATHLEN 64       /* output base and include path names */
+#else
 #define MACBUF 512          /* macro line/expansion buffer - see macbuf_init */
 #define STRBUFSIZE 256      /* string/symbol/identifier buffer */
+#define CPMPATHLEN 128      /* output base and include path names */
+#endif
 #define MAXSYMLEN 16        /* symbol buffer size (15 chars + null) */
 
 /*
