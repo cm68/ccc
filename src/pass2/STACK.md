@@ -3,9 +3,8 @@
 This document describes the stack layout and calling convention pass2 emits.
 
 **IY is the frame pointer.** IX is left free for the code generator to use as a
-pointer register variable. This is the difference from Hi-Tech's convention,
-where IX is the frame pointer and both index registers are saved — which is why
-ccc cannot share Hi-Tech's `csv`/`cret` and has its own `fent*`/`fex*` pair.
+pointer register variable; both index registers are not saved. The
+`fent*`/`fex*` helpers build and unwind the frame.
 
 ## Stack Frame Layout
 
@@ -59,13 +58,13 @@ and the `w`/`q` variants spill it into its `(iy+4)` slot as part of
 frame setup, so a function with parameters costs the same five bytes
 of prologue it always did:
 
-| Saves | no args | word first arg | long first arg |
-|-------|---------|----------------|----------------|
-| BC and IX | `fentbx` | `fentbxw` | `fentbxq` |
-| IX only | `fentx` | `fentxw` | `fentxq` |
-| BC only | `fentb` | `fentbw` | `fentbq` |
-| neither, but a scalar area | `fentn` | `fentnw` | `fentnq` |
-| neither, and no scalar area | `fenter` | `fenterw` | `fenterq` (no word) |
+| Saves | no args | byte first arg | word first arg | long first arg |
+|-------|---------|----------------|----------------|----------------|
+| BC and IX | `fentbx` | `fentbxb` | `fentbxw` | `fentbxq` |
+| IX only | `fentx` | `fentxb` | `fentxw` | `fentxq` |
+| BC only | `fentb` | `fentbb` | `fentbw` | `fentbq` |
+| neither, but a scalar area | `fentn` | `fentnb` | `fentnw` | `fentnq` |
+| neither, and no scalar area | `fenter` | `fenterb` | `fenterw` | `fenterq` (no word) |
 
 The `w` family additionally promises that **HL reaches the body
 intact and equal to `(iy+4)`**, which is what lets peep's `r_hlarg`
@@ -103,12 +102,12 @@ Xfoo:
 	.dw	-4          ; offset of the LOWER save from IY
 ```
 
-| Restores | no args | word first arg | long first arg |
-|----------|---------|----------------|----------------|
-| IX and BC | `fexbx` | `fexbxw` | `fexbxq` |
-| IX only | `fexx` | `fexxw` | `fexxq` |
-| BC only | `fexb` | `fexbw` | `fexbq` |
-| neither | `jp fexit` | `jp fexitw` | `jp fexitq` |
+| Restores | no args | byte first arg | word first arg | long first arg |
+|----------|---------|----------------|----------------|----------------|
+| IX and BC | `fexbx` | `fexbxw` | `fexbxw` | `fexbxq` |
+| IX only | `fexx` | `fexxw` | `fexxw` | `fexxq` |
+| BC only | `fexb` | `fexbw` | `fexbw` | `fexbq` |
+| neither | `jp fexit` | `jp fexitw` | `jp fexitw` | `jp fexitq` |
 
 The `fex*` helpers end with the unwind themselves, so there is no `jp fexit`
 after them. The `w`/`q` variants discard the spilled first argument on the
@@ -120,19 +119,22 @@ value and a condition ride through.
 
 ## Argument Passing
 
-**The first argument travels in HL** - in HL':HL when it is a long - and
-every argument after it is pushed right-to-left before the call. The arg
-chain is built last-to-first, so the first argument is evaluated
-immediately before the call, exactly where its value is already sitting.
-A byte is promoted to a word (`ld l,a / ld h,0`, or a sign extension -
-never `push af`). A long on the stack is pushed low word first, so its
-high word lands at the lower address, the way a long lies in memory.
+A **word** first argument travels in `HL`, a **long** in `HL':HL`, and a
+**byte first argument travels in `A`** - it is not promoted to a word. Every
+argument after the first is pushed right-to-left before the call. The arg
+chain is built last-to-first, so the first argument is evaluated immediately
+before the call, exactly where its value is already sitting. A byte after the
+first is still a word on the stack, the value in its low byte. A long on the
+stack is pushed low word first, so its high word lands at the lower address,
+the way a long lies in memory.
 
 The callee's prologue helper spills the first argument back into the
 `(iy+4)` slot the caller used to push it into, so the frame is laid out
 exactly as the stack convention's was, and `&arg1` arithmetic - walking
-included - sees the memory it always saw. The caller drops only what it
-pushed; the spill is the callee's, and the `fex*` w/q exit discards it.
+included - sees the memory it always saw. A byte argument's `fenterb` entry
+moves `A` to `L` first and then runs the word spill; its exit is therefore
+the word form (`fexitw`/`fex*`w), which discards the two-byte slot. The
+caller drops only what it pushed; the spill is the callee's.
 
 Calls through a pointer with arguments cannot carry the address in HL any
 more, so the address is worked out after the pushed arguments and parked
@@ -156,32 +158,26 @@ it outright - the w helpers guarantee HL still holds it. See HLARG.md.
 	pop	ix
 ```
 
-### Interop warning: zc3/hitech uses the opposite byte convention
+### Do not mix conventions
 
-The Hi-Tech compiler (`zc3`) puts a prototyped byte argument in the **low** byte
-of the stack word, with a junk high byte (it emits `ld l,(hl)` / `push hl`);
-unprototyped calls widen to a full 16-bit value. A `push af` convention would
-put the value in the high byte. The two cannot share hand-written callees that
-take byte arguments.
-
-The `src/libu` syscall wrappers implement the **ccc** convention now:
-the first argument — which is where every byte argument in the set sits —
-arrives promoted in HL, so the old question of which byte of a stack word
-to trust does not arise for it. The zc3 build of these wrappers is
-history along with the zc3 build area; if it ever comes back, keep the
-two conventions in separate source trees rather than conditional
-assembly — `asz` stays a minimal back-end assembler.
+The byte rule is part of the C ABI here, not an optimization a callee may opt
+into on its own. A hand-written routine that takes a byte first argument in
+`A` declares `SF_ARG8` with `.abi`; a call to function `foo` through
+`call po`, `pe` or `p` carries the matching marker, and the linker rejects a
+mismatch once the definition is known. A routine built for another byte
+convention cannot be linked with these objects.
 
 ## Return Values
 
 | Type | Location |
 |------|----------|
-| byte | HL — pass2's RETURN widens even a byte |
-| word | HL |
-| long | HL':HL (high word in HL', low in HL) |
+| byte | `A` |
+| word | `HL` |
+| long | `HL':HL` (high word in `HL'`, low in `HL`) |
 
-Every return goes through an assignment to HL, which is why the `fex*` helpers
-need not preserve A or the flags.
+A word or long return is assigned to `HL`/`HL':HL`; a byte return is left in
+`A`. The `fex*` helpers preserve `A` through the shadow accumulator, so a
+byte return survives the epilogue.
 
 ## Local Variable Access
 

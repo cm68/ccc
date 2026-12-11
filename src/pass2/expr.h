@@ -14,6 +14,7 @@
 /* nored flags */
 #define NR_NORED	1	/* don't reduce: preserve for parent rule */
 #define NR_ADDR		2	/* parent wants the address, not the place */
+#define NR_AARG		0x40	/* CALL: the first argument rides in A */
 
 /* expression node */
 typedef struct Expr {

@@ -18,7 +18,13 @@
 
 extern long _fdpos[];
 extern int errno;
-extern int seekraw(unsigned char fd, int offset, int whence);
+/*
+ * seekraw is the hand-written raw seek stub; its descriptor arrives
+ * in HL, so the declaration stays int even though lseek's own fd is a
+ * byte in A.  Saying unsigned char here made the call pass fd in A to
+ * a routine reading L.
+ */
+extern int seekraw(int fd, int offset, int whence);
 
 long
 lseek(unsigned char fd, long offset, int whence)

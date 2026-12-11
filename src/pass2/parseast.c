@@ -79,9 +79,10 @@ static char funcname[20];
 static char funcstatic;		/* this function is not to be exported */
 static short framesize;		/* bytes of local stack frame */
 static short nparams;		/* how many parameters, for the frame test */
-static char arg1w;		/* width of the first parameter: it arrives
-				 * in HL (HL':HL when long), and the helper
-				 * variant that spills it is chosen by this */
+static char arg1w;		/* width of the first parameter: a byte in A,
+				 * a word in HL, a long in HL':HL; it picks
+				 * the helper variant that spills it */
+static char funct;		/* width of the return type, for .abi */
 static char noframe;		/* this function needs no frame at all */
 static short savebase;		/* scalar area size: save slots below it */
 /*
@@ -447,6 +448,8 @@ emitprolog(void)
 		out(":\n");
 	else
 		out("::\n");
+	outf("\t.abi\t%s,%d\n", funcname,
+	    (ISBYTE(arg1w) ? 1 : 0) | (ISBYTE(funct) ? 2 : 0));
 
 	bcoff = ixoff = 0;
 
@@ -501,7 +504,8 @@ emitprolog(void)
 		 * was.  A function with no parameters has nothing to
 		 * place and keeps the plain helpers.
 		 */
-		sfx = nparams == 0 ? "" : (ISLONG(arg1w) ? "q" : "w");
+		sfx = nparams == 0 ? "" :
+		      (ISLONG(arg1w) ? "q" : (ISBYTE(arg1w) ? "b" : "w"));
 
 		/*
 		 * Frame pointer, then the scalar area, then the callee
@@ -791,24 +795,39 @@ parseStmt(void)
 				 * Callers read the sign out of H and saw a
 				 * positive number.
 				 */
-				if (ISBYTE(w)) {
+				if (ISBYTE(funct)) {
 					/*
-					 * A constant is already whatever
-					 * width it is asked to be, and there
-					 * is no rule for converting one -
-					 * "return 0" would have become a
-					 * widening of a literal and emitted
-					 * nothing.
+					 * A byte-returning function hands
+					 * the answer back in A.  The
+					 * epilogue preserves A, so this is
+					 * the last thing written before the
+					 * jump to X.
 					 */
-					if (e->op == NUMBER)
-						e->width = 's';
-					else
-						e = mkunary(ISSIGNED(w) ?
-						    SEXT : WIDEN, 's', e);
-					w = 's';
+					w = ISBYTE(w) ? w : funct;
+					hl = mkcode(w, R_A);
+					hl->op = INA;
+				} else {
+					if (ISBYTE(w)) {
+						/*
+						 * A constant is already
+						 * whatever width it is asked
+						 * to be, and there is no rule
+						 * for converting one -
+						 * "return 0" would have
+						 * become a widening of a
+						 * literal and emitted
+						 * nothing.
+						 */
+						if (e->op == NUMBER)
+							e->width = 's';
+						else
+							e = mkunary(ISSIGNED(w) ?
+							    SEXT : WIDEN, 's', e);
+						w = 's';
+					}
+					hl = mkcode(w, R_HL);
+					hl->op = INHL;
 				}
-				hl = mkcode(w, R_HL);
-				hl->op = INHL;
 				assign = mkbinary(ASSIGN, w, hl, e);
 				setdest(assign, DEST_VALUE);
 				assign = rewrite(assign);
@@ -1180,6 +1199,7 @@ parse(void)
 			t = read1();
 			funcstatic = (t & 0x80) != 0;	/* pass1 marks it there */
 			t &= 0x7f;
+			funct = t;
 			readS(funcname, sizeof(funcname));
 			labelcnt = 0;
 			fnindex++;

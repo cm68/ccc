@@ -264,6 +264,21 @@ pfxCall(struct expr *e)
         e1->type = inttype;
 
     /*
+     * The first argument is passed in A when the callee's prototype
+     * affirmatively says it is an 8-bit scalar: char or unsigned char,
+     * not a pointer, array, function or aggregate that merely happens
+     * to be a byte wide.  No prototype means the parameter types are
+     * unknown, so the call keeps the word convention.
+     */
+    if ((ft->flags & TF_FUNC) && ft->sub) {
+        struct type *a1 = fnArgType(ft, 0);
+
+        if (a1 && a1 != voidtype && a1->size == 1 &&
+            !(a1->flags & (TF_POINTER | TF_ARRAY | TF_FUNC | TF_AGGREGATE)))
+            e1->flags |= E_AARG;
+    }
+
+    /*
      * Parse the argument list, converting each argument to
      * the type the prototype declares for it.  A function
      * with no prototype, and the variadic tail past the

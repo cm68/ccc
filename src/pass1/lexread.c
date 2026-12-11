@@ -30,6 +30,13 @@
 #define O_RDONLY 0
 #define SEEK_SET 0
 extern int open();
+/*
+ * lseek takes a byte descriptor first, so the call must carry the
+ * same prototype the definition was built from: without it the call
+ * is compiled for the word convention and the linker rejects the
+ * marker against libu's arg8 definition.
+ */
+extern long lseek(unsigned char fd, long offset, int whence);
 #else
 #include <fcntl.h>
 #include <unistd.h>

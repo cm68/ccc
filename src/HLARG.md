@@ -44,9 +44,8 @@ The compounding wins:
 ## The calling sequence
 
 **Caller.**  Arguments after the first are pushed right-to-left as
-today.  The first argument is evaluated last and left in HL (a byte is
-promoted to a word, as it always was) or HL':HL (a long).  Then the
-call.  The caller's drop no longer counts the first argument.  A call
+today.  The first argument is evaluated last and left in HL for a word,
+in HL':HL for a long, and in A for a byte.  Then the call.  The caller's drop no longer counts the first argument.  A call
 with no arguments is unchanged.
 
 **Indirect calls.**  Today the function address is loaded into HL after

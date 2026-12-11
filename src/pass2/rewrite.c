@@ -968,6 +968,17 @@ emitasm(char *tpl, Expr *e)
  * pointers to a function is dearer than the stores it saves.
  */
 Expr *
+donea(Expr *e, unsigned char op)
+{
+	Expr *n = mkcode(e->width, R_A);
+
+	n->op = op;
+	n->dest = e->dest;
+	freeexpr(e);
+	return n;
+}
+
+Expr *
 donehl(Expr *e, unsigned char op)
 {
 	Expr *n = mkcode(e->width, R_HL);

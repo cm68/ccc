@@ -42,6 +42,7 @@ extern short verbose;
 
 
 Expr * donehl(Expr *e, unsigned char op);
+Expr * donea(Expr *e, unsigned char op);
 int ispow2(unsigned long n);
 void matflag(unsigned char r);
 void normtree(Expr *e);
@@ -1013,6 +1014,32 @@ landarg(Expr *a)
 }
 
 /*
+ * Land a call's first argument in A, for a prototype whose first
+ * parameter is an 8-bit scalar.  The argument has already been
+ * narrowed to that type by pass1, so it is a byte; naming A as the
+ * destination reuses the byte assignment rules, and the callee's
+ * fenterb entry puts the value back in the slot above the return
+ * address.  No marshalling into HL and no widening to a word.
+ */
+char
+landarga(Expr *a)
+{
+	Expr *ar, *asn;
+	char w;
+
+	if (!a)
+		return 0;
+	w = ISBYTE(a->width) ? a->width : 'b';
+
+	ar = mkcode(w, R_A);
+	ar->op = INA;
+	asn = mkbinary(ASSIGN, w, ar, a);
+	setdest(asn, DEST_VALUE);
+	freeexpr(rewrite(asn));
+	return w;
+}
+
+/*
  * Push one call argument, returning the stack bytes it consumed.
  * Only arguments after the first come here: the first rides to the
  * callee in HL.
@@ -1574,9 +1601,40 @@ docall(Expr *e)
 	e->right = 0;
 
 	if (direct) {
-		if (first)
-			landarg(first);
-		outf("\tcall %s\n", fn->u.symref.name);
+		if (first) {
+			if (e->nored & NR_AARG)
+				landarga(first);
+			else
+				landarg(first);
+		}
+		{
+			char *cc;
+
+			/*
+			 * Mark the call with the convention it uses, so
+			 * the linker can compare it with the callee's
+			 * definition.  The parity and sign conditions are
+			 * reserved for this; the carry and zero conditions
+			 * stay available to the peephole.  ld turns a
+			 * marker into call nn once the two agree, and
+			 * fails the link if they do not.
+			 */
+			if ((e->nored & NR_AARG) && ISBYTE(e->width))
+				cc = "po";	/* 0xE4: A arg, A return */
+			else if (e->nored & NR_AARG)
+				cc = "pe";	/* 0xEC: A arg, HL return */
+			else if (ISBYTE(e->width))
+				cc = "p";	/* 0xF4: HL arg, A return */
+			else
+				cc = 0;
+			if (cc)
+				outf("\tcall %s,%s", cc, fn->u.symref.name);
+			else
+				outf("\tcall %s", fn->u.symref.name);
+		}
+		if (e->nored & NR_AARG)
+			out("\t;@argA");
+		outc('\n');
 	} else {
 		/*
 		 * Through a pointer.  The Z80 can jump to the address in HL
@@ -1597,8 +1655,13 @@ docall(Expr *e)
 		landarg(fn);
 		if (first) {
 			out("\tpush hl\n");
-			landarg(first);
-			out("\tpop de\n\tcall trampde\n");
+			if (e->nored & NR_AARG)
+				landarga(first);
+			else
+				landarg(first);
+			out((e->nored & NR_AARG) ?
+			    "\tpop de\n\tcall trampde\t;@argA\n" :
+			    "\tpop de\n\tcall trampde\n");
 		} else
 			out("\tcall tramp\n");
 	}
@@ -1619,8 +1682,12 @@ docall(Expr *e)
 	 * keep popping however many words it takes.
 	 */
 	if (nbytes > 0 && (nbytes <= 12 || ISLONG(e->width))) {
+		/*
+		 * A byte result is in A, so the drop must not use AF:
+		 * DE is dead after a call and costs the same byte.
+		 */
 		for (i = 0; i + 1 < nbytes; i += 2)
-			out("\tpop af\n");
+			out(ISBYTE(e->width) ? "\tpop de\n" : "\tpop af\n");
 		if (nbytes & 1)
 			out("\tinc sp\n");
 	} else if (nbytes > 0) {
@@ -1628,9 +1695,12 @@ docall(Expr *e)
 		    nbytes);
 	}
 
-	/* Result is in HL.  Hand back an INHL rather than a bare CODE:
-	 * we return straight to the caller, skipping the step() loop that
-	 * would otherwise do the CODE -> IN* conversion for us. */
+	/* Result is in HL, or A for a byte return.  Hand back the
+	 * register node rather than a bare CODE: we return straight to
+	 * the caller, skipping the step() loop that would otherwise do
+	 * the CODE -> IN* conversion for us. */
+	if (ISBYTE(e->width))
+		return donea(e, INA);
 	return donehl(e, INHL);
 }
 
