@@ -10,7 +10,7 @@
 ; close may be necessary for programs that deal with
 ; many files.
 ;
-; passes fd in hl
+; passes fd in a
 ;
 ; returns 0 on success, -1 on failure
 ;
@@ -19,8 +19,9 @@
 
 	.text
 _close:
-
-	ld 	h,0		; fd in hl
+	.abi	_close,1	;arg8/ret16: fd in A, answer in HL
+	ld 	l,a		; the kernel call takes it in hl
+	ld 	h,0
 	rst 	08h
 	.db 	006h
 	ex 	de,hl

@@ -1,6 +1,7 @@
 #include <types.h>
 #include <sys/dir.h>
 #include <dirent.h>
+#include <unistd.h>	/* close, seek: the fd is a byte, passed in A */
 
 DIR *
 opendir(dirname)

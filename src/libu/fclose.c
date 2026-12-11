@@ -5,7 +5,7 @@
 
 #include	<stdio.h>
 
-extern int	close(int);
+extern int	close(unsigned char);	/* the fd rides in A */
 
 fclose(f)
 register FILE *	f;

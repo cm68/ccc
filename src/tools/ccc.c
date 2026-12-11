@@ -223,6 +223,14 @@ char bindir[LIBDIRMAX];
 #endif
 
 /*
+ * Header roots relative to libdir.  The host tree keeps the CP/M
+ * headers beside the libraries and the Micronix ones under usr, which
+ * is where the installed /bin/ccc finds them too.
+ */
+#define CPMSUF "/include"
+#define INCSUF "/../usr/include"
+
+/*
  * Duplicate a string (strdup is POSIX, not C99)
  */
 char *
@@ -1255,6 +1263,13 @@ main(int argc, char **argv)
         cpp_args[cpp_argc++] = cpp_base[0];     /* argv[0], the program */
         cpp_args[cpp_argc++] = sysinc_path;
         cpp_args[cpp_argc++] = "-DCCC";
+        /*
+         * Which system the result runs on.  The CP/M main has always
+         * said this; the host main did not, so a source built with
+         * -m cpm saw neither CPM nor MICRONIX and took the Micronix
+         * arm of every header guard.
+         */
+        cpp_args[cpp_argc++] = cpm_target ? "-DCPM" : "-DMICRONIX";
         for (j = 1; j < cpp_base_argc; j++)
             cpp_args[cpp_argc++] = cpp_base[j];
         cpp_args[cpp_argc++] = "-o";

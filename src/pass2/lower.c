@@ -1029,6 +1029,16 @@ landarga(Expr *a)
 
 	if (!a)
 		return 0;
+	/*
+	 * A constant zero is one byte as "xor a" and two as "ld a,0".
+	 * The call that follows kills the flags, so the shorter form is
+	 * safe here without asking peep.
+	 */
+	if (a->op == NUMBER && a->u.val == 0 && ISBYTE(a->width)) {
+		out("\txor a\n");
+		freeexpr(a);
+		return 'b';
+	}
 	w = ISBYTE(a->width) ? a->width : 'b';
 
 	ar = mkcode(w, R_A);

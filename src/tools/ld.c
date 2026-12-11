@@ -48,7 +48,11 @@ extern char *strcpy(char *, char *);
 extern void *memset(void *, int, unsigned);
 extern int creat(char *, int);
 extern int open(char *, int, ...);
+#ifdef CPM
 extern int close(int);
+#else
+extern int close(unsigned char);
+#endif
 extern int unlink(char *);
 #endif
 

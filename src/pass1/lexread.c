@@ -31,12 +31,17 @@
 #define SEEK_SET 0
 extern int open();
 /*
- * lseek takes a byte descriptor first, so the call must carry the
- * same prototype the definition was built from: without it the call
- * is compiled for the word convention and the linker rejects the
- * marker against libu's arg8 definition.
+ * lseek and close take a byte descriptor first on Micronix, so the
+ * calls must carry the same prototypes the definitions were built
+ * from: without them the calls are compiled for the word convention
+ * and the linker rejects the marker against the arg8 definitions.
  */
 extern long lseek(unsigned char fd, long offset, int whence);
+#ifdef CPM
+extern int close(int fd);
+#else
+extern int close(unsigned char fd);
+#endif
 #else
 #include <fcntl.h>
 #include <unistd.h>

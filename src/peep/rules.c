@@ -38,6 +38,7 @@ long n_incsp = 0;
 long n_pushpop = 0;
 long n_bounce = 0;
 long n_and0 = 0;
+long n_lda0 = 0;
 long n_frame = 0;
 long n_invjp = 0;
 long n_outi = 0;
@@ -67,6 +68,8 @@ starts(int i, char *s)
 		return 0;
 	return strncmp(win[i].key, s, strlen(s)) == 0;
 }
+
+int nextsig(int i);
 
 /*
  * Stack cleanup after a call is emitted as one inc sp per byte.  When
@@ -171,6 +174,30 @@ r_bounce(void)
 	delline(0, 2);
 	insline(0, buf);
 	n_bounce++;
+	saved += 1;
+	return 1;
+}
+
+/*
+ * A zero loaded into A immediately before a call is an argument to
+ * that call, and a call kills the flags.  "xor a" is the same value in
+ * one byte instead of two.  A call is the only place this is known to
+ * be safe: after a bare "ld a,0" the flags are not the ones "xor a"
+ * would set, so the rewrite waits for the call.
+ */
+int
+r_lda0(void)
+{
+	int j;
+
+	if (!is(0, "ld a,0"))
+		return 0;
+	j = nextsig(0);
+	if (j < 0 || !starts(j, "call "))
+		return 0;
+	delline(0, 1);
+	insline(0, "\txor a\n");
+	n_lda0++;
 	saved += 1;
 	return 1;
 }
@@ -835,6 +862,8 @@ applyrules(void)
 		case 'd':
 			return r_m1cmp();	/* ld de,-1 */
 		case 'a':
+			if (r_lda0())		/* ld a,0 then call */
+				return 1;
 			if (r_bounce())		/* ld a,x then ld r,a */
 				return 1;
 			return r_and0();	/* ld a,x then and 0 */
@@ -854,9 +883,9 @@ report(void)
 	 * so the counters added since would have run it off the end.
 	 */
 	fprintf(stderr, "peep: frame %ld  incsp %ld  pushpop %ld"
-		"  bounce %ld  and0 %ld  invjp %ld  oarg %ld\n",
-		n_frame, n_incsp, n_pushpop, n_bounce, n_and0, n_invjp,
-		n_outi);
+		"  bounce %ld  and0 %ld  lda0 %ld  invjp %ld  oarg %ld\n",
+		n_frame, n_incsp, n_pushpop, n_bounce, n_and0, n_lda0,
+		n_invjp, n_outi);
 	fprintf(stderr, "peep: exx %ld  m1cmp %ld  ccall %ld  cret %ld"
 		"  jpnext %ld  hlarg %ld  noframe %ld  pool %ld = %ld bytes\n",
 		n_exx, n_m1cmp, n_ccall, n_cret, n_jpnext, n_hlarg,

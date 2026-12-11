@@ -27,16 +27,21 @@
 /*
  * The hand-written stubs take these arguments in HL and return in HL;
  * the declarations say int so the compiler leaves them on the word
- * convention.  The functions written in C - lseek, seek - keep their
- * unsigned char fd and the A convention, consistent with their own
- * definitions.
+ * convention.  close, lseek and seek are the exceptions: their
+ * descriptors are bytes and travel in A, consistent with their own
+ * implementations.  CP/M's close stays a word call because libcpm's
+ * close takes an int.
  */
 extern int access(char *pathname, int mode);
 extern unsigned int alarm(unsigned int seconds);
 extern int chdir(char *path);
 extern int chmod(char *path, int mode);
 extern int chown(char *path, int owner);
+#ifdef CPM
 extern int close(int fd);
+#else
+extern int close(unsigned char fd);
+#endif
 extern int creat(char *path, int mode);
 extern int dup(int fd);
 extern int exec(char *path, char *argv[]);

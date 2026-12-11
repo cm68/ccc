@@ -18,6 +18,11 @@
 extern int creat();
 extern int alarm();
 extern int (*signal())();
+#ifdef CPM
+extern int close(int fd);
+#else
+extern int close(unsigned char fd);
+#endif
 #else
 #include <fcntl.h>
 #include <signal.h>
