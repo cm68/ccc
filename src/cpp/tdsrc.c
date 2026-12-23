@@ -184,10 +184,10 @@ epull(register struct token *out)
  */
 struct tdent {
 	char *name;			/* interned */
+	struct tdent *next;
 	struct token *spec, *pre, *post;
 	unsigned char nspec, npre, npost;
 	unsigned char flat;		/* declarator has no hole - see expand */
-	struct tdent *next;
 };
 static struct tdent *tdefs;
 static char *tdfloat, *tddouble;	/* interned, for the marker */
@@ -211,12 +211,7 @@ static struct pendbuf tdq;
 static struct tdent *
 tdfind(char *name)
 {
-	struct tdent *t;
-
-	for (t = tdefs; t; t = t->next)
-		if (t->name == name)	/* interned: pointer compare */
-			return t;
-	return 0;
+	return (struct tdent *)findent(tdefs, name);
 }
 
 /* a sink is the queue (null) or a collection in progress */
@@ -232,18 +227,8 @@ sink1(struct tokarray *sink, struct token *t)
 static void
 sinkn(struct tokarray *sink, struct token *buf, int n)
 {
-	int i;
-
-	for (i = 0; i < n; i++)
-		sink1(sink, &buf[i]);
-}
-
-static void
-sinkt(struct tokarray *sink, unsigned char type)
-{
-
-	toksynth(&sinktok, type);
-	sink1(sink, &sinktok);
+	while (n--)
+		sink1(sink, buf++);
 }
 
 /*
@@ -270,47 +255,6 @@ tdpull(struct token *t)
 
 static void expand(struct tdent *e, struct token *t,
     struct tokarray *sink);
-
-/*
- * Collect one balanced ( ) or [ ] group into the sink, expanding
- * typedef names inside.  On entry t holds the opener; on exit the
- * first token past the closer.
- */
-static void
-group(struct token *t, struct tokarray *sink)
-{
-	unsigned char d = 0;
-	struct tdent *e;
-
-	for (;;) {
-		if (t->type == LBRACK || t->type == LPAR) {
-			d++;
-		} else if (t->type == RBRACK || t->type == RPAR) {
-			d--;
-			sink1(sink, t);
-			tdpull(t);
-			if (!d)
-				return;
-			continue;
-		} else if (t->type == SYM &&
-		    (e = tdfind(t->v.name)) != 0) {
-			expand(e, t, sink);
-			/* the nested expansion sank its own terminator;
-			 * account for it if it closed a level */
-			if (t->type == RBRACK || t->type == RPAR) {
-				d--;
-				if (!d) {
-					tdpull(t);
-					return;
-				}
-			}
-			tdpull(t);
-			continue;
-		}
-		sink1(sink, t);
-		tdpull(t);
-	}
-}
 
 /*
  * Split one (possibly abstract) declarator into pre / name / post,
@@ -363,34 +307,41 @@ splitdecl(struct token *t, struct tokarray *pre, struct token *name,
 			continue;
 		}
 		if (t->type == LBRACK || t->type == LPAR) {
-			group(t, post);
+			unsigned char d = 0;
+			struct tdent *e;
+
+			for (;;) {
+				if (t->type == LBRACK || t->type == LPAR) {
+					d++;
+				} else if (t->type == RBRACK ||
+				    t->type == RPAR) {
+					d--;
+					sink1(post, t);
+					tdpull(t);
+					if (!d)
+						break;
+					continue;
+				} else if (t->type == SYM &&
+				    (e = tdfind(t->v.name)) != 0) {
+					expand(e, t, post);
+					if (t->type == RBRACK ||
+					    t->type == RPAR) {
+						d--;
+						if (!d) {
+							tdpull(t);
+							break;
+						}
+					}
+					tdpull(t);
+					continue;
+				}
+				sink1(post, t);
+				tdpull(t);
+			}
 			continue;
 		}
 		return;
 	}
-}
-
-/*
- * Emit one wrapped declarator: pre_t [(] pre_u name post_u [)]
- * post_t.  Parens exactly when the use-site starts prefix-ish and
- * the hole continues with a postfix.
- */
-static void
-wrap(struct tdent *e, struct tokarray *pre, struct token *name,
-    struct tokarray *post, struct tokarray *sink)
-{
-	unsigned char parens = pre->count && e->npost;
-
-	sinkn(sink, e->pre, e->npre);
-	if (parens)
-		sinkt(sink, LPAR);
-	sinkn(sink, pre->buf, pre->count);
-	if (name->type)
-		sink1(sink, name);
-	sinkn(sink, post->buf, post->count);
-	if (parens)
-		sinkt(sink, RPAR);
-	sinkn(sink, e->post, e->npost);
 }
 
 /*
@@ -416,59 +367,6 @@ keep(struct tokarray *a, unsigned char *n)
 #endif
 	memcpy(p, a->buf, a->count * sizeof(struct token));
 	return p;
-}
-
-/*
- * Pass tokens through until a depth-0 comma or semicolon, expanding
- * typedef names met on the way - an initialiser can hold a cast or
- * a sizeof.  The terminator comes back in t, already sunk.
- */
-static void
-drain(struct token *t, struct tokarray *sink)
-{
-	unsigned char d = 0;
-	struct tdent *e;
-
-	for (;;) {
-		tdpull(t);
-		if (t->type == SYM && (e = tdfind(t->v.name)) != 0) {
-			expand(e, t, sink);
-			if (t->type == SEMI ||
-			    (t->type == COMMA && !d))
-				return;
-			if (t->type == RPAR || t->type == RBRACK) {
-				if (!d)
-					return;
-				d--;
-			}
-			continue;
-		}
-		/*
-		 * BEGIN and END count too.  A comma inside braces
-		 * separates initializers, not declarators - "T a[2] =
-		 * { 1, 2 }" ended the declarator at the comma, and the
-		 * caller then emitted it a second time as the one that
-		 * introduces the next declarator, so pass1 was handed
-		 * "{ 1 , , 2 }".  A single-element initializer has no
-		 * comma and was fine, which is why this survived.
-		 */
-		if (t->type == LPAR || t->type == LBRACK ||
-		    t->type == BEGIN) {
-			d++;
-		} else if (t->type == RPAR || t->type == RBRACK ||
-		    t->type == END) {
-			if (!d) {
-				sink1(sink, t);
-				return;
-			}
-			d--;
-		} else if (t->type == SEMI ||
-		    (t->type == COMMA && !d)) {
-			sink1(sink, t);
-			return;
-		}
-		sink1(sink, t);
-	}
 }
 
 /*
@@ -498,7 +396,24 @@ emit:
 			tdpull(t);
 		have = 0;
 		splitdecl(t, pre, &name, post);
-		wrap(e, pre, &name, post, sink);
+		{
+			unsigned char parens = pre->count && e->npost;
+
+			sinkn(sink, e->pre, e->npre);
+			if (parens) {
+				toksynth(&sinktok, LPAR);
+				sink1(sink, &sinktok);
+			}
+			sinkn(sink, pre->buf, pre->count);
+			if (name.type)
+				sink1(sink, &name);
+			sinkn(sink, post->buf, post->count);
+			if (parens) {
+				toksynth(&sinktok, RPAR);
+				sink1(sink, &sinktok);
+			}
+			sinkn(sink, e->post, e->npost);
+		}
 		if (t->type == ASSIGN) {
 			sink1(sink, t);
 			/*
@@ -506,7 +421,7 @@ emit:
 			 * hole in the declarator there is nothing left
 			 * to emit for the declarators that follow, so
 			 * the rest of the declaration can go back to
-			 * the stream - and drain(), which would pull
+			 * the stream - and the initializer drain loop, which would pull
 			 * the whole brace initialiser through the queue
 			 * only to find a comma this loop no longer
 			 * cares about, never runs.  "cell fldtab
@@ -519,7 +434,46 @@ emit:
 				xdepth--;
 				return;
 			}
-			drain(t, sink);
+			{
+				unsigned char d = 0;
+				struct tdent *e;
+
+				for (;;) {
+					tdpull(t);
+					if (t->type == SYM &&
+					    (e = tdfind(t->v.name)) != 0) {
+						expand(e, t, sink);
+						if (t->type == SEMI ||
+						    (t->type == COMMA && !d))
+							break;
+						if (t->type == RPAR ||
+						    t->type == RBRACK) {
+							if (!d)
+								break;
+							d--;
+						}
+						continue;
+					}
+					if (t->type == LPAR ||
+					    t->type == LBRACK ||
+					    t->type == BEGIN) {
+						d++;
+					} else if (t->type == RPAR ||
+					    t->type == RBRACK ||
+					    t->type == END) {
+						if (!d) {
+							sink1(sink, t);
+							break;
+						}
+						d--;
+					} else if (t->type == SEMI ||
+					    (t->type == COMMA && !d)) {
+						sink1(sink, t);
+						break;
+					}
+					sink1(sink, t);
+				}
+			}
 			if (t->type != COMMA)
 				break;
 		}
@@ -600,25 +554,6 @@ static void capture2(struct token *t);
  * the type a 32-bit long, so it is only valid when the underlying spec
  * actually named long.
  */
-static int
-tdlongspec(struct tokarray *a)
-{
-	unsigned char i;
-
-	for (i = 0; i < a->count; i++)
-		if (a->buf[i].type == LONG)
-			return 1;
-	return 0;
-}
-
-static void
-capture(struct token *t)
-{
-	tarr_reset(&tdspec);
-	tdpull(t);
-	capture2(t);
-}
-
 static void
 capture2(struct token *t)
 {
@@ -677,7 +612,7 @@ capture2(struct token *t)
 		e = (struct tdent *)permalloc(sizeof(*e));
 		e->name = capname.v.name;
 		if ((capname.v.name == tdfloat || capname.v.name == tddouble) &&
-		    tdlongspec(&tdspec)) {
+		    tokhas(&tdspec, LONG)) {
 			/*
 			 * "typedef long float;" is the switch.  The
 			 * underlying type is the representation and is
@@ -783,7 +718,9 @@ srcget(struct token *out)
 		}
 
 		if (srctok.type == TYPEDEF) {
-			capture(&srctok);
+			tarr_reset(&tdspec);
+			tdpull(&srctok);
+			capture2(&srctok);
 			continue;	/* nothing but the queue */
 		}
 
@@ -818,11 +755,11 @@ tdinit(void)
 	tdfloat = intern("float");
 	tddouble = intern("double");
 	eqn = eqr = 0;
-	pend_setup(&tdq, 16);
-	tarr_setup(&tdspec, 8);
+	pend_init(&tdq, 16);
+	tarr_init(&tdspec, 8);
 	for (i = 0; i < MAXDEPTH; i++) {
-		tarr_setup(&pres[i], 8);
-		tarr_setup(&posts[i], 8);
+		tarr_init(&pres[i], 8);
+		tarr_init(&posts[i], 8);
 	}
 	tdefs = 0;
 	xdepth = 0;

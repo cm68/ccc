@@ -134,3 +134,23 @@ After a further pass0-only pass on branch `smaller`:
 | worst pass0 stack | 832 | 306 | 325 | -507 |
 | worst pass0 gap | 4,042 | 9,535 | 10,345 | +6,303 |
 | worst pass0 peak (image + dynamic) | 61,151 | 55,658 | 54,848 | -6,303 |
+
+## Pass0 third optimization pass
+
+After a pass0-only filter-architecture simplification on branch `smaller`:
+
+| Metric | Baseline | Previous pass0 | Current | Change vs baseline |
+|--------|---------:|---------------:|--------:|-------------------:|
+| pass0 static image | 49,946 | 44,150 | 43,267 | -6,679 (-13.4%) |
+| pass0 text | 44,356 | 38,391 | 37,508 | -6,848 |
+| pass0 data | 5,590 | 5,759 | 5,759 | +169 |
+| worst pass0 dynamic (`pass2/rewrite.c`) | 11,205 | 10,698 | 10,698 | -507 |
+| worst pass0 stack | 832 | 325 | 325 | -507 |
+| worst pass0 gap | 4,042 | 10,345 | 11,228 | +7,186 |
+| worst pass0 peak (image + dynamic) | 61,151 | 54,848 | 53,965 | -7,186 |
+
+This pass unified interned-name lookups, made the shared token queue linear
+with in-place compaction instead of ring rotation, replaced first-call buffer
+initializers with one-shot initialization, shared token-array scans and
+range pushes, and inlined filter helpers that had only one caller. Static
+behavior and worst-case dynamic usage are unchanged; only the image shrank.

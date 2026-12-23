@@ -87,27 +87,6 @@ unsigned char cflimit;	/* how much may fold here: after a
 				 * "x - 3 + 2" would reassociate */
 unsigned char incf;
 
-/* is a token type one after which an operand may begin? */
-unsigned char
-atoperand(unsigned char p)
-{
-	switch (p) {
-	case SYM:
-	case RPAR:
-	case RBRACK:
-	case NUMBER:
-	case INUMBER:
-	case FNUMBER:
-	case LNUMBER:
-	case STRING:
-	case INCR:
-	case DECR:
-		return 0;
-	}
-	return 1;
-}
-
-
 void
 pull(struct token *t)
 {
@@ -129,7 +108,22 @@ pull(struct token *t)
 	}
 	srcget(t);
 	if (!incf && !fltguard && !(token_props[t->type] & TF_LINE)) {
-		unsigned char opnd = atoperand(cfprev);
+		unsigned char opnd = 1;
+
+		switch (cfprev) {
+		case SYM:
+		case RPAR:
+		case RBRACK:
+		case NUMBER:
+		case INUMBER:
+		case FNUMBER:
+		case LNUMBER:
+		case STRING:
+		case INCR:
+		case DECR:
+			opnd = 0;
+			break;
+		}
 		/*
 		 * The paren after if/while/for/switch is structure the
 		 * walker parses, not an expression's - folding
@@ -229,10 +223,11 @@ outtrpar(void)
 	outt(RPAR);
 }
 
-static void
+static unsigned char
 pullif(void)
 {
 	pull(&iftok);
+	return iftok.type;
 }
 
 static void
@@ -247,10 +242,11 @@ etout(void)
 	out(&etok);
 }
 
-static void
+static unsigned char
 etpull(void)
 {
 	pull(&etok);
+	return etok.type;
 }
 
 static void
@@ -259,10 +255,11 @@ stmtetok(void)
 	stmt(&etok);
 }
 
-static void
+static unsigned char
 pullutok(void)
 {
 	pull(&utok);
+	return utok.type;
 }
 
 void
@@ -419,35 +416,36 @@ static void do_else(void);
 static void
 do_if(struct token *t0)
 {
+	unsigned char ct;
 
 	out(t0);
 	copycond();
-	pullif();
-	if (iftok.type == E_O_F)
+	ct = pullif();
+	if (ct == E_O_F)
 		return;
-	if (iftok.type == BEGIN) {
+	if (ct == BEGIN) {
 		stmt(&iftok);
-		pullif();
-		if (iftok.type == ELSE) {
+		ct = pullif();
+		if (ct == ELSE) {
 			out(&iftok);
 			do_else();
 			return;
 		}
-		if (iftok.type != E_O_F)
+		if (ct != E_O_F)
 			pushb(&iftok);
 		return;
 	}
 	outtbeg();
 	stmt(&iftok);
-	pullif();
-	if (iftok.type == ELSE) {
+	ct = pullif();
+	if (ct == ELSE) {
 		outtend();
 		out(&iftok);
 		do_else();
 		return;
 	}
 	outtend();
-	if (iftok.type != E_O_F)
+	if (ct != E_O_F)
 		pushb(&iftok);
 }
 
@@ -683,8 +681,7 @@ exprstmt(struct token *t)
 		}
 		if (ct == COLON) {
 			etout();
-			etpull();
-			ct = etok.type;
+			ct = etpull();
 			if (ct == E_O_F)
 				return;
 			stmtetok();
@@ -704,8 +701,7 @@ exprstmt(struct token *t)
 		if (is_type_tok(&etok)) {
 			if (decl(&etok))
 				return;
-			etpull();
-			ct = etok.type;
+			ct = etpull();
 			continue;
 		}
 		if (ct == BEGIN) {
@@ -715,8 +711,7 @@ exprstmt(struct token *t)
 			return;
 		}
 		etout();
-		etpull();
-			ct = etok.type;
+		ct = etpull();
 	}
 }
 
@@ -734,8 +729,7 @@ stmt(struct token *t)
 		bdepth++;
 		scopedep++;
 		for (;;) {
-			pullutok();
-			if (utok.type == E_O_F)
+			if (pullutok() == E_O_F)
 				return;
 			if (utok.type == END) {
 				bdepth--;
@@ -786,8 +780,7 @@ stmt(struct token *t)
 			outgoto(cntpfx, cntnum, cntsfx);
 		else
 			out(t);
-		pullutok();
-		if (utok.type != E_O_F)
+		if (pullutok() != E_O_F)
 			exprstmt(&utok);
 		return;
 
@@ -800,8 +793,7 @@ stmt(struct token *t)
 			if (decl(t))
 				return;
 			/* flushed mid-stream: the statement continues */
-			pullutok();
-			if (utok.type != E_O_F)
+			if (pullutok() != E_O_F)
 				exprstmt(&utok);
 			return;
 		}
@@ -819,8 +811,8 @@ norm_init(void)
 	cntpfx = 0;
 	bdepth = 0;
 	inagg = 0;
-	tarr_setup(&cond_a, 8);
-	tarr_setup(&init_a, 8);
+	tarr_init(&cond_a, 8);
+	tarr_init(&init_a, 8);
 	knrinit();
 	tdinit();
 	reginit();

@@ -264,6 +264,24 @@ zret(void)
     return 0;
 }
 
+struct slink {
+    char *name;
+    struct slink *next;
+};
+
+void *
+findent(void *head, char *name)
+{
+    struct slink *p = (struct slink *)head;
+
+    while (p) {
+        if (p->name == name)
+            return p;
+        p = p->next;
+    }
+    return 0;
+}
+
 /*
  * Copy token structure.  Names are interned (shared canonical pointers),
  * so this is a flat field-by-field copy - no allocation, no free.

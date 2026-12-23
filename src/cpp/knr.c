@@ -125,7 +125,7 @@ find_kparm(char *name)
 	unsigned char n = kp_cnt + 1;
 
 	while (--n) {
-		if (pp->name[0] == name[0] && strcmp(pp->name, name) == 0)
+		if (pp->name == name)
 			return pp;
 		pp++;
 	}
@@ -300,20 +300,6 @@ abort_knr(unsigned char st)
 	kp_cnt = 0;
 }
 
-/* flush a non-function: buffered tokens, then the terminator - a {
- * goes back for dispatch (it opens a struct body or a block) */
-static void
-kflush(struct token *t)
-{
-	kout_rtype();
-	krst_rtype();
-	kp_preopen = 0;
-	if (t->type == BEGIN)
-		pushb(t);
-	else
-		kout(t);
-}
-
 /*
  * One file-scope engagement, entered on a type token or a bare SYM.
  * Everything through the end of the construct is consumed; on return
@@ -379,10 +365,11 @@ kpp_ptail(void)
 	kpush(&ptail_a);
 }
 
-static void
+static unsigned char
 kcurpull(void)
 {
 	pull(&kcur);
+	return kcur.type;
 }
 
 static void
@@ -440,8 +427,7 @@ knr2(struct token *t)
 	}
 
 	for (;;) {
-		kcurpull();
-		ct = kcur.type;
+		ct = kcurpull();
 		if (ct == E_O_F) {
 			if (st == K_RTYPE)
 				kout_rtype();
@@ -472,7 +458,13 @@ knr2(struct token *t)
 				st = K_NAME;
 				continue;
 			}
-			kflush(&kcur);
+			kout_rtype();
+			krst_rtype();
+			kp_preopen = 0;
+			if (ct == BEGIN)
+				kcurpushb();
+			else
+				kcurout();
 			return;
 
 		case K_NAME:
@@ -517,8 +509,7 @@ knr2(struct token *t)
 					abort_knr(st);
 					kcurout();
 					while (kp_pdepth > 0) {
-						kcurpull();
-		ct = kcur.type;
+						ct = kcurpull();
 						if (ct == E_O_F)
 							return;
 						if (ct == LPAR)
@@ -768,8 +759,7 @@ knr2(struct token *t)
 
 				kpp_ptail();
 				while (depth > 0) {
-					kcurpull();
-		ct = kcur.type;
+					ct = kcurpull();
 					if (ct == E_O_F)
 						return;
 					if (ct == LBRACK)
@@ -779,8 +769,7 @@ knr2(struct token *t)
 					kpp_ptail();
 				}
 				kp_adim++;
-				kcurpull();
-		ct = kcur.type;
+				ct = kcurpull();
 				if (ct == E_O_F)
 					return;
 				if (ct == LBRACK) {
@@ -804,10 +793,10 @@ knr2(struct token *t)
 void
 knrinit(void)
 {
-	tarr_setup(&rtype_a, 8);
-	tarr_setup(&ptype_a, 8);
-	tarr_setup(&tail_a, 8);
-	tarr_setup(&ptail_a, 8);
+	tarr_init(&rtype_a, 8);
+	tarr_init(&ptype_a, 8);
+	tarr_init(&tail_a, 8);
+	tarr_init(&ptail_a, 8);
 	kp_cnt = 0;
 	kpp0();
 	kp_preopen = 0;

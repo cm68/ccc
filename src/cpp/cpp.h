@@ -126,6 +126,7 @@ extern void toksynthnam(struct token *out, unsigned char type, char *name);
 extern char *intern(char *s);
 extern int cstrlen(char *s);
 extern long zret(void);
+extern void *findent(void *head, char *name);
 
 /* Bump arena for never-freed objects (macros, typedefs, interns). */
 extern char *permalloc(unsigned int n);
@@ -155,9 +156,8 @@ extern unsigned char pend_has(struct pendbuf *p);
 extern void pend_pop(struct pendbuf *p, struct token *out);
 extern void pend_tok(struct pendbuf *p, unsigned char type);
 extern void pend_buf(struct pendbuf *p, struct token *buf, int len);
-extern void pend_setup(struct pendbuf *p, unsigned char initial);
-extern void tarr_setup(struct tokarray *a, unsigned char initial);
 extern unsigned char tag_pending(struct tokarray *a);
+extern unsigned char tokhas(struct tokarray *a, unsigned char type);
 
 /* Dynamic token array functions */
 extern void tarr_init(struct tokarray *a, unsigned char initial);

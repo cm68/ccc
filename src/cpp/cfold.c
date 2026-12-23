@@ -40,17 +40,17 @@ extern unsigned char szqr, szqw;
  */
 struct streg {
 	char *tag;			/* interned */
-	unsigned short size;
 	struct streg *next;
+	unsigned short size;
 };
 static struct streg *stags;
 
 struct vreg {
 	char *name;			/* interned */
+	struct vreg *next;
 	unsigned short total, elem, deref;
 	unsigned char depth;
 	unsigned char flt;
-	struct vreg *next;
 };
 static struct vreg *vregs, *vfree;
 unsigned char scopedep;
@@ -58,12 +58,9 @@ unsigned char scopedep;
 unsigned short
 stfind(char *tag)
 {
-	struct streg *s;
+	struct streg *s = (struct streg *)findent(stags, tag);
 
-	for (s = stags; s; s = s->next)
-		if (s->tag == tag)
-			return s->size;
-	return 0;
+	return s ? s->size : 0;
 }
 
 void
@@ -102,36 +99,22 @@ vadd(char *name, unsigned short total, unsigned short elem,
 static struct vreg *
 vfind(char *name)
 {
-	struct vreg *v;
-
-	for (v = vregs; v; v = v->next)
-		if (v->name == name)
-			return v;
-	return 0;
-}
-
-static struct vreg *
-vfindd(char *name, unsigned char depth)
-{
-	struct vreg *v;
-
-	for (v = vregs; v; v = v->next)
-		if (v->name == name && v->depth == depth)
-			return v;
-	return 0;
+	return (struct vreg *)findent(vregs, name);
 }
 
 void
 vflt(char *name)
 {
-	struct vreg *v = vfindd(name, scopedep);
+	struct vreg *v;
 
+	for (v = vregs; v; v = v->next)
+		if (v->name == name && v->depth == scopedep)
+			break;
 	if (!v) {
 		vadd(name, 4, 0, 0);
 		v = vregs;
 	}
-	if (v)
-		v->flt = 1;
+	v->flt = 1;
 }
 
 unsigned char

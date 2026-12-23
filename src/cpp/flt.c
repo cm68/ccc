@@ -45,17 +45,6 @@ static unsigned char fbad, fsaw;
 static char *fmn[FM_MAX];
 static unsigned char fmnn;
 
-static unsigned char
-fmfind(char *name)
-{
-	unsigned char i;
-
-	for (i = 0; i < fmnn; i++)
-		if (fmn[i] == name)
-			return 1;
-	return 0;
-}
-
 void
 fmadd(char *name)
 {
@@ -130,21 +119,13 @@ fmove(void)
 }
 
 static void
-ogrow(unsigned char n)
-{
-
-	toksynth(&ztok, E_O_F);
-	while (n-- > 0)
-		tarr_push(&fout, &ztok);
-}
-
-static void
 oinst(int pos, struct token *t)
 {
 	int old = fout.count;
 	int i;
 
-	ogrow(1);
+	toksynth(&ztok, E_O_F);
+	tarr_push(&fout, &ztok);
 	/*
 	 * Move whole tokens with tokcpy rather than copying them byte by
 	 * byte, which loses pointer provenance on capability hosts.
@@ -171,47 +152,11 @@ oins(int pos, unsigned char type, struct token *ref)
 }
 
 static void
-oinsym(int pos, char *name, struct token *ref)
-{
-
-	toksynthnam(&otok, SYM, name);
-	oref(ref);
-	oinst(pos, &otok);
-}
-
-static void
-opush(unsigned char type, struct token *ref)
-{
-
-	toksynth(&otok, type);
-	oref(ref);
-	tarr_push(&fout, &otok);
-}
-
-/* fneg ( operand ) */
-static void
-owrap(int start, int end, char *fn, struct token *ref)
-{
-	oinsym(start, fn, ref);
-	oins(start + 1, LPAR, ref);
-	oins(end + 2, RPAR, ref);
-}
-
-/* fn ( left , right ) */
-static void
-ohelper(char *fn, int ls, int le, struct token *ref)
-{
-	oinsym(ls, fn, ref);
-	oins(ls + 1, LPAR, ref);
-	oins(le + 2, COMMA, ref);
-	opush(RPAR, ref);
-}
-
-static void
 parse_prim(unsigned char *f)
 {
 	unsigned char t = fpeek()->type;
 	char *name;
+	unsigned char i;
 
 	*f = 0;
 	cflt = 0;
@@ -266,7 +211,10 @@ parse_prim(unsigned char *f)
 			fget();
 			name = fcur.v.name;
 			fpushout();
-			*f = cflt = fmfind(name);
+			for (i = 0; i < fmnn; i++)
+				if (fmn[i] == name)
+					break;
+			*f = cflt = (i < fmnn);
 			if (*f)
 				fsaw = 1;
 			return;
@@ -298,6 +246,7 @@ parse_unary(unsigned char *f)
 	unsigned char t = fpeek()->type;
 	struct token ref;
 	unsigned char s;
+	int e;
 
 	switch (t) {
 	case MINUS:
@@ -308,7 +257,12 @@ parse_unary(unsigned char *f)
 		if (fbad)
 			return;
 		if (*f) {
-			owrap(s, fout.count, fhop[4], &ref);
+			e = fout.count;
+			toksynthnam(&otok, SYM, fhop[4]);
+			oref(&ref);
+			oinst(s, &otok);
+			oins(s + 1, LPAR, &ref);
+			oins(e + 2, RPAR, &ref);
 			fsaw = 1;
 		} else
 			oins(s, MINUS, &ref);
@@ -360,7 +314,14 @@ parse_bin(unsigned char limit, unsigned char *f)
 			char *hf = hop(op);
 
 			if (hf) {
-				ohelper(hf, ls, le, &fref);
+				toksynthnam(&otok, SYM, hf);
+				oref(&fref);
+				oinst(ls, &otok);
+				oins(ls + 1, LPAR, &fref);
+				oins(le + 2, COMMA, &fref);
+				toksynth(&otok, RPAR);
+				oref(&fref);
+				tarr_push(&fout, &otok);
 				*f = op >= EQ ? 0 : 1;
 				fsaw = 1;
 			} else {
@@ -454,13 +415,10 @@ flt_try(struct token *t)
 	parse_bin(13, &f);
 	fltguard = 0;
 	if (fbad || !fsaw || fout.count == 0) {
-		for (i = 1; i < fin.count; i++)
-			pend_push(&fq, &fin.buf[i]);
+		pend_buf(&fq, &fin.buf[1], fin.count - 1);
 		return;
 	}
 	tokcpy(t, &fout.buf[0]);
-	for (i = 1; i < fout.count; i++)
-		pend_push(&fq, &fout.buf[i]);
-	for (i = fused; i < fin.count; i++)
-		pend_push(&fq, &fin.buf[i]);
+	pend_buf(&fq, &fout.buf[1], fout.count - 1);
+	pend_buf(&fq, &fin.buf[fused], fin.count - fused);
 }

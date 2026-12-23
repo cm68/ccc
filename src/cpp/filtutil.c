@@ -80,39 +80,29 @@ is_type_tok(struct token *t)
 }
 
 /*
- * First-call init / later-call reset for static buffers.
- */
-void
-tarr_setup(struct tokarray *a, unsigned char initial)
-{
-	if (!a->buf)
-		tarr_init(a, initial);
-	else
-		tarr_reset(a);
-}
-
-void
-pend_setup(struct pendbuf *p, unsigned char initial)
-{
-	if (!p->buf)
-		pend_init(p, initial);
-	else
-		p->rd = p->wr = 0;
-}
-
-/*
  * Is the last buffered token a struct/union keyword?  (The SYM that
  * follows is then a tag, part of the type, not a name.)
  */
 unsigned char
+tokhas(struct tokarray *a, unsigned char type)
+{
+	register struct token *tp = a->buf;
+	int n = a->count;
+
+	while (n--) {
+		if (tp->type == type)
+			return 1;
+		tp++;
+	}
+	return 0;
+}
+
+unsigned char
 tag_pending(struct tokarray *a)
 {
-	unsigned char last;
-
 	if (a->count == 0)
 		return 0;
-	last = a->buf[a->count - 1].type;
-	return last == STRUCT || last == UNION;
+	return (token_props[a->buf[a->count - 1].type] & TF_AGG);
 }
 
 /*
@@ -121,7 +111,6 @@ tag_pending(struct tokarray *a)
 void
 pend_init(struct pendbuf *p, unsigned char initial)
 {
-	if (initial < 8) initial = 8;
 	p->buf = (struct token *)xalloc(initial * sizeof(struct token));
 	BUFACCT(initial * sizeof(struct token));
 #ifdef DEBUG
@@ -131,67 +120,41 @@ pend_init(struct pendbuf *p, unsigned char initial)
 	p->rd = p->wr = 0;
 }
 
-/* reverse buf[lo..hi] - the rotation helper */
-static void
-tokrev(struct token *buf, int lo, int hi)
-{
-	struct token tmp;
-
-	while (lo < hi) {
-		tokcpy(&tmp, &buf[lo]);
-		tokcpy(&buf[lo], &buf[hi]);
-		tokcpy(&buf[hi], &tmp);
-		lo++;
-		hi--;
-	}
-}
-
-void
-pend_grow(struct pendbuf *p)
-{
-	struct token *newbuf;
-	int newmax, count;
-
-	/*
-	 * A step, not a doubling.  These queues are bounded by how deep
-	 * a construct nests and how long one expression is, not by the
-	 * size of the input, so the doubling never amortised anything
-	 * and overshot by up to half a buffer whenever it fired.
-	 *
-	 * Rotate the ring flat first, then realloc.  The old
-	 * alloc-copy-free left the previous buffer dead in the free
-	 * list at every step - too small for the next grow, never
-	 * reusable - and briefly held both buffers live.  On the 64K
-	 * machine that stair of fragments was the difference between
-	 * a big header closure fitting and not.  A grow only fires
-	 * full, so every cell but the write slot is live; rotating
-	 * left by rd is three reversals in place.
-	 */
-	count = p->size - 1;
-	if (p->rd != 0) {
-		tokrev(p->buf, 0, p->rd - 1);
-		tokrev(p->buf, p->rd, p->size - 1);
-		tokrev(p->buf, 0, p->size - 1);
-	}
-	newmax = p->size + GROWSTEP;
-	BUFACCT(GROWSTEP * sizeof(struct token));
-	newbuf = (struct token *)realloc(p->buf, newmax * sizeof(struct token));
-	if (!newbuf)
-		xnomem();
-	p->buf = newbuf;
-	p->size = newmax;
-	p->rd = 0;
-	p->wr = count;
-}
-
 void
 pend_push(struct pendbuf *p, struct token *t)
 {
-	int next = (p->wr + 1) % p->size;
-	if (next == p->rd)
-		pend_grow(p);
+	int i, n;
+
+	if (p->wr >= p->size) {
+		if (p->rd) {
+			n = p->wr - p->rd;
+			for (i = 0; i < n; i++)
+				tokcpy(&p->buf[i], &p->buf[i + p->rd]);
+			p->wr = n;
+			p->rd = 0;
+		} else {
+			struct token *newbuf;
+			int newmax = p->size + GROWSTEP;
+
+			/*
+			 * A step, not a doubling.  These queues are
+			 * bounded by how deep a construct nests and how
+			 * long one expression is, not by the size of the
+			 * input, so doubling never amortised anything
+			 * and overshot whenever it fired.  Compact before
+			 * growing so freed front cells are reused.
+			 */
+			BUFACCT(GROWSTEP * sizeof(struct token));
+			newbuf = (struct token *)realloc(p->buf,
+			    newmax * sizeof(struct token));
+			if (!newbuf)
+				xnomem();
+			p->buf = newbuf;
+			p->size = newmax;
+		}
+	}
 	tokcpy(&p->buf[p->wr], t);
-	p->wr = (p->wr + 1) % p->size;
+	p->wr++;
 }
 
 unsigned char
@@ -203,8 +166,9 @@ pend_has(struct pendbuf *p)
 void
 pend_pop(struct pendbuf *p, struct token *out)
 {
-	tokcpy(out, &p->buf[p->rd]);
-	p->rd = (p->rd + 1) % p->size;
+	tokcpy(out, &p->buf[p->rd++]);
+	if (p->rd == p->wr)
+		p->rd = p->wr = 0;
 }
 
 static struct token ptok;
@@ -222,9 +186,8 @@ pend_tok(struct pendbuf *p, unsigned char type)
 void
 pend_buf(struct pendbuf *p, struct token *buf, int len)
 {
-	int i;
-	for (i = 0; i < len; i++)
-		pend_push(p, &buf[i]);
+	while (len--)
+		pend_push(p, buf++);
 }
 
 /*
@@ -233,7 +196,6 @@ pend_buf(struct pendbuf *p, struct token *buf, int len)
 void
 tarr_init(struct tokarray *a, unsigned char initial)
 {
-	if (initial < 8) initial = 8;
 	a->buf = (struct token *)xalloc(initial * sizeof(struct token));
 	BUFACCT(initial * sizeof(struct token));
 #ifdef DEBUG

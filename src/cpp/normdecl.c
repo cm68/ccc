@@ -22,7 +22,6 @@ void outarr(struct tokarray *);
 void outspec(void);
 void outlab(char, int, char);
 void outgoto(char, int, char);
-unsigned char atoperand(unsigned char);
 extern unsigned char cfprio(unsigned char);
 
 /* declaration buffers (a declaration never nests inside another) */
@@ -47,15 +46,7 @@ void arrdone(void);
 int
 specs_static(void)
 {
-	register struct token *tp = spec_a.buf;
-	unsigned char n = spec_a.count;
-
-	while (n--) {
-		if (tp->type == STATIC)
-			return 1;
-		tp++;
-	}
-	return 0;
+	return tokhas(&spec_a, STATIC);
 }
 
 struct dinit *
@@ -216,11 +207,9 @@ sizedecl(void)
 	for (i = 0; i < name_cnt; i++) {
 		unsigned char st = names[i].star_count;
 
-		if (st)
-			vadd(names[i].name, 2, 0,
-			    st > 1 ? 2 : base);
-		else if (base && spec_isagg)
-			vadd(names[i].name, base, 0, 0);
+		if (st || (base && spec_isagg))
+			vadd(names[i].name, st ? 2 : base, 0,
+			    st > 1 ? 2 : st ? base : 0);
 		if (flt_active && spec_flt && !st)
 			vflt(names[i].name);
 	}
@@ -568,8 +557,8 @@ fp_tok(struct token *t)
 void
 normdecl_reset(void)
 {
-	tarr_setup(&spec_a, 8);
-	tarr_setup(&dini_a, 8);
+	tarr_init(&spec_a, 8);
+	tarr_init(&dini_a, 8);
 	name_cnt = 0;
 	assign_cnt = 0;
 	cur_stars = 0;

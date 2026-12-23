@@ -22,7 +22,6 @@ void outarr(struct tokarray *);
 void outlab(char, int, char);
 void outgoto(char, int, char);
 void outtsemi(void);
-unsigned char atoperand(unsigned char);
 extern unsigned char cfprio(unsigned char);
 
 /* normdecl.c: the declaration/aggregate helpers and their tables */
@@ -423,19 +422,9 @@ decl2(struct token *t)
 				 * position: flush the specs and stream
 				 * the body verbatim.
 				 */
-				register struct token *tp = spec_a.buf;
-				unsigned char n = spec_a.count;
-				unsigned char isagg = 0;
-
-				while (n--) {
-					if (tp->type == STRUCT ||
-					    tp->type == UNION ||
-					    tp->type == ENUM) {
-						isagg = 1;
-						break;
-					}
-					tp++;
-				}
+				unsigned char isagg = tokhas(&spec_a, STRUCT) ||
+				    tokhas(&spec_a, UNION) ||
+				    tokhas(&spec_a, ENUM);
 				if (isagg)
 					aggprime();
 				outspec();
@@ -642,39 +631,28 @@ decl2(struct token *t)
 			return 0;
 
 		case D_AINIT:
-			if (ct == LPAR)
-				pdepth++;
-			else if (ct == RPAR)
-				pdepth--;
-			if (ct == COMMA && idepth == 0 && pdepth == 0) {
-				outtsemi();
-				st = D_DECL;
-				continue;
-			}
-			if (ct == SEMI && idepth == 0 && pdepth == 0) {
-				outtsemi();
-				finish_decl();
-				return 1;
-			}
-			outdcur();
-			continue;
-
 		case D_INIT:
 			if (ct == LPAR)
 				pdepth++;
 			else if (ct == RPAR)
 				pdepth--;
-			if (ct == COMMA && pdepth == 0 && idepth == 0) {
-				save_init(names[name_cnt - 1].name);
+			if (pdepth == 0 && idepth == 0 &&
+			    (ct == COMMA || ct == SEMI)) {
+				if (st == D_AINIT)
+					outtsemi();
+				else
+					save_init(names[name_cnt - 1].name);
+				if (ct == SEMI) {
+					finish_decl();
+					return 1;
+				}
 				st = D_DECL;
 				continue;
 			}
-			if (ct == SEMI && pdepth == 0 && idepth == 0) {
-				save_init(names[name_cnt - 1].name);
-				finish_decl();
-				return 1;
-			}
-			tarr_push(&dini_a, &dcur);
+			if (st == D_AINIT)
+				outdcur();
+			else
+				tarr_push(&dini_a, &dcur);
 			continue;
 		}
 	}
