@@ -73,7 +73,7 @@ int decl(struct token *t);
 void fp_reset(void);
 void mpush(char *tag, unsigned char isu);
 
-extern int cfprio(unsigned char t);
+extern unsigned char cfprio(unsigned char t);
 
 /*
  * Token I/O
@@ -172,6 +172,12 @@ out(struct token *t)
 /* synthesized tokens are built in one leaf scratch: out() consumes the
  * token immediately, so nothing can still be looking at the last one */
 static struct token ntok;
+
+static void
+ntout(void)
+{
+	out(&ntok);
+}
 static struct token runtok;
 static struct token utok;
 static struct token etok;
@@ -190,7 +196,73 @@ void
 outt(unsigned char type)
 {
 	toksynth(&ntok, type);
-	out(&ntok);
+	ntout();
+}
+
+void
+outtsemi(void)
+{
+	outt(SEMI);
+}
+
+static void
+outtend(void)
+{
+	outt(END);
+}
+
+static void
+outtbeg(void)
+{
+	outt(BEGIN);
+}
+
+static void
+outtlpar(void)
+{
+	outt(LPAR);
+}
+
+static void
+outtrpar(void)
+{
+	outt(RPAR);
+}
+
+static void
+pullif(void)
+{
+	pull(&iftok);
+}
+
+static void
+pullfor(void)
+{
+	pull(&fortok);
+}
+
+static void
+etout(void)
+{
+	out(&etok);
+}
+
+static void
+etpull(void)
+{
+	pull(&etok);
+}
+
+static void
+stmtetok(void)
+{
+	stmt(&etok);
+}
+
+static void
+pullutok(void)
+{
+	pull(&utok);
 }
 
 void
@@ -200,7 +272,7 @@ outat(unsigned char type, struct token *ref)
 	ntok.v.numeric = 0;
 	ntok.lineno = ref->lineno;
 	ntok.filename = ref->filename;
-	out(&ntok);
+	ntout();
 }
 
 void
@@ -210,7 +282,7 @@ outsym(char *name, struct token *ref)
 	ntok.v.name = name;
 	ntok.lineno = ref->lineno;
 	ntok.filename = ref->filename;
-	out(&ntok);
+	ntout();
 }
 
 void
@@ -228,8 +300,8 @@ outlab(char pfx, int num, char sfx)
 {
 	fmtstr(lbuf, "__%c%d%c", pfx, num, sfx);
 	toksynthnam(&ntok, LABEL, intern(lbuf));
-	out(&ntok);
-	outt(SEMI);
+	ntout();
+	outtsemi();
 }
 
 void
@@ -238,7 +310,7 @@ outgoto(char pfx, int num, char sfx)
 	outt(GOTO);
 	fmtstr(lbuf, "__%c%d%c", pfx, num, sfx);
 	toksynthnam(&ntok, SYM, intern(lbuf));
-	out(&ntok);
+	ntout();
 }
 
 /*
@@ -300,16 +372,16 @@ static void
 outcondjmp(char pfx, int n)
 {
 	outt(IF);
-	outt(LPAR);
+	outtlpar();
 	outt(BANG);
-	outt(LPAR);
+	outtlpar();
 	outarr(&cond_a);
-	outt(RPAR);
-	outt(RPAR);
-	outt(BEGIN);
+	outtrpar();
+	outtrpar();
+	outtbeg();
 	outgoto(pfx, n, 'B');
-	outt(SEMI);
-	outt(END);
+	outtsemi();
+	outtend();
 }
 
 /*
@@ -328,9 +400,9 @@ body(void)
 	if (btok.type == BEGIN) {
 		stmt(&btok);
 	} else {
-		outt(BEGIN);
+		outtbeg();
 		stmt(&btok);
-		outt(END);
+		outtend();
 	}
 	scopedep--;
 	vpop();
@@ -350,12 +422,12 @@ do_if(struct token *t0)
 
 	out(t0);
 	copycond();
-	pull(&iftok);
+	pullif();
 	if (iftok.type == E_O_F)
 		return;
 	if (iftok.type == BEGIN) {
 		stmt(&iftok);
-		pull(&iftok);
+		pullif();
 		if (iftok.type == ELSE) {
 			out(&iftok);
 			do_else();
@@ -365,16 +437,16 @@ do_if(struct token *t0)
 			pushb(&iftok);
 		return;
 	}
-	outt(BEGIN);
+	outtbeg();
 	stmt(&iftok);
-	pull(&iftok);
+	pullif();
 	if (iftok.type == ELSE) {
-		outt(END);
+		outtend();
 		out(&iftok);
 		do_else();
 		return;
 	}
-	outt(END);
+	outtend();
 	if (iftok.type != E_O_F)
 		pushb(&iftok);
 }
@@ -395,9 +467,9 @@ do_else(void)
 		stmt(&eltok);
 		return;
 	}
-	outt(BEGIN);
+	outtbeg();
 	stmt(&eltok);
-	outt(END);
+	outtend();
 }
 
 /*
@@ -423,7 +495,7 @@ do_while(void)
 	cntpfx = ocp; cntnum = ocn; cntsfx = ocs;
 
 	outgoto('W', n, 'T');
-	outt(SEMI);
+	outtsemi();
 	outlab('W', n, 'B');
 }
 
@@ -446,7 +518,7 @@ do_for(void)
 	/* init: up to the ; at paren depth 1 */
 	tarr_reset(&init_a);
 	for (;;) {
-		pull(&fortok);
+		pullfor();
 		if (fortok.type == E_O_F)
 			return;
 		if (fortok.type == LPAR) {
@@ -465,7 +537,7 @@ do_for(void)
 	/* cond: up to the next ; */
 	tarr_reset(&cond_a);
 	for (;;) {
-		pull(&fortok);
+		pullfor();
 		if (fortok.type == E_O_F)
 			return;
 		if (fortok.type == SEMI)
@@ -476,7 +548,7 @@ do_for(void)
 	/* incr: up to the ) that closes the header */
 	tarr_init(&incr, 16);
 	for (;;) {
-		pull(&fortok);
+		pullfor();
 		if (fortok.type == E_O_F) {
 			free(incr.buf);
 			return;
@@ -492,7 +564,7 @@ do_for(void)
 
 	if (init_a.count) {
 		outarr(&init_a);
-		outt(SEMI);
+		outtsemi();
 	}
 	outlab('F', n, 'T');
 	if (cond_a.count)
@@ -507,10 +579,10 @@ do_for(void)
 	outlab('F', n, 'C');
 	if (incr.count) {
 		outarr(&incr);
-		outt(SEMI);
+		outtsemi();
 	}
 	outgoto('F', n, 'T');
-	outt(SEMI);
+	outtsemi();
 	outlab('F', n, 'B');
 	free(incr.buf);
 }
@@ -549,13 +621,13 @@ do_do(void)
 	outlab('D', n, 'C');
 	if (cond_a.count) {
 		outt(IF);
-		outt(LPAR);
+		outtlpar();
 		outarr(&cond_a);
-		outt(RPAR);
-		outt(BEGIN);
+		outtrpar();
+		outtbeg();
 		outgoto('D', n, 'T');
-		outt(SEMI);
-		outt(END);
+		outtsemi();
+		outtend();
 	}
 	outlab('D', n, 'B');
 	/* the source's trailing ; is the loop's own now */
@@ -601,7 +673,7 @@ exprstmt(struct token *t)
 		if (ct == E_O_F)
 			return;
 		if (ct == SEMI) {
-			out(&etok);
+			etout();
 			return;
 		}
 		if (ct == END) {
@@ -610,12 +682,12 @@ exprstmt(struct token *t)
 			return;
 		}
 		if (ct == COLON) {
-			out(&etok);
-			pull(&etok);
+			etout();
+			etpull();
 			ct = etok.type;
 			if (ct == E_O_F)
 				return;
-			stmt(&etok);
+			stmtetok();
 			return;
 		}
 		if ((token_props[ct] & (TF_COND | TF_DO)) ||
@@ -626,24 +698,24 @@ exprstmt(struct token *t)
 			 * The filters engaged on these anywhere; so does
 			 * the dispatch.
 			 */
-			stmt(&etok);
+			stmtetok();
 			return;
 		}
 		if (is_type_tok(&etok)) {
 			if (decl(&etok))
 				return;
-			pull(&etok);
+			etpull();
 			ct = etok.type;
 			continue;
 		}
 		if (ct == BEGIN) {
 			/* a block: a labeled compound statement lands
 			 * here; its contents are statements */
-			stmt(&etok);
+			stmtetok();
 			return;
 		}
-		out(&etok);
-		pull(&etok);
+		etout();
+		etpull();
 			ct = etok.type;
 	}
 }
@@ -662,7 +734,7 @@ stmt(struct token *t)
 		bdepth++;
 		scopedep++;
 		for (;;) {
-			pull(&utok);
+			pullutok();
 			if (utok.type == E_O_F)
 				return;
 			if (utok.type == END) {
@@ -714,7 +786,7 @@ stmt(struct token *t)
 			outgoto(cntpfx, cntnum, cntsfx);
 		else
 			out(t);
-		pull(&utok);
+		pullutok();
 		if (utok.type != E_O_F)
 			exprstmt(&utok);
 		return;
@@ -728,7 +800,7 @@ stmt(struct token *t)
 			if (decl(t))
 				return;
 			/* flushed mid-stream: the statement continues */
-			pull(&utok);
+			pullutok();
 			if (utok.type != E_O_F)
 				exprstmt(&utok);
 			return;

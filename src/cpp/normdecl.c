@@ -19,10 +19,11 @@ void out(struct token *);
 void outt(unsigned char);
 void outat(unsigned char, struct token *);
 void outarr(struct tokarray *);
+void outspec(void);
 void outlab(char, int, char);
 void outgoto(char, int, char);
 unsigned char atoperand(unsigned char);
-extern int cfprio(unsigned char);
+extern unsigned char cfprio(unsigned char);
 
 /* declaration buffers (a declaration never nests inside another) */
 struct tokarray spec_a;
@@ -82,7 +83,7 @@ emit_decl(void)
 	unsigned char keep = specs_static();
 	struct token *ref = &spec_a.buf[0];
 
-	outarr(&spec_a);
+	outspec();
 
 	np = names;
 	n = name_cnt + 1;

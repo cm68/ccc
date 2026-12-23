@@ -45,7 +45,7 @@ char strbuf[STRBUFSIZE];
 /* getlit(): out-of-band "terminator after backslash-newline" marker */
 #define GL_END 0x100
 static char bigbuf[BIGBUFSIZE];
-static int bigbuflen;
+static unsigned short bigbuflen;
 
 unsigned long readcppconst();
 char cpppseudofunc();
@@ -308,7 +308,7 @@ floatval(unsigned char *s)
 
     while (*s == '0')
         s++;
-    while (*s >= '0' && *s <= '9') {
+    while ((unsigned char)(*s - '0') < 10) {
         if (nd < 9) {
             m = facc(m, *s);
             nd++;
@@ -318,7 +318,7 @@ floatval(unsigned char *s)
     }
     if (*s == '.') {
         s++;
-        while (*s >= '0' && *s <= '9') {
+        while ((unsigned char)(*s - '0') < 10) {
             if (nd < 9) {
                 if (nd || *s != '0') {
                     m = facc(m, *s);
@@ -335,7 +335,7 @@ floatval(unsigned char *s)
         s++;
         if (*s == '+' || *s == '-')
             neg = *s++ == '-';
-        while (*s >= '0' && *s <= '9') {
+        while ((unsigned char)(*s - '0') < 10) {
             if (v < 1000)
                 v = v * 10 + (*s - '0');
             s++;
@@ -347,7 +347,7 @@ floatval(unsigned char *s)
     else if (e10 < -200)
         e10 = -200;
     if (m == 0)
-        return 0;
+        return zret();
     fval_e = 88;
     while (m < 0x800000l) {
         m <<= 1;
@@ -359,13 +359,13 @@ floatval(unsigned char *s)
         e10--;
     }
     while (e10 < 0) {
-        m = fnormal((m * 16 + 5) / 10);
+        m = fnormal(((m << 4) + 5) / 10);
         fval_e -= 4;
         e10++;
     }
     if (fval_e > 127 || fval_e < 0) {
         gripe(ER_C_CD);
-        return 0;
+        return zret();
     }
     return (long)(((unsigned long)fval_e << 24) | m);
 }
@@ -560,7 +560,6 @@ isnumber()
     unsigned char base;
     unsigned char c;
     char *p;
-    unsigned char isflt;
 
     if (charmatch('\'')) {
         int ch;
@@ -584,8 +583,7 @@ isnumber()
      * that straddles a buffer refill falls through to the integer
      * path and is diagnosed there rather than read as a wrong value.
      */
-    isflt = fltlook();
-    if (isflt) {
+    if (fltlook()) {
         p = strbuf;
         if (curchar == '.')
             *p++ = '0';         /* .5 is 0.5 */

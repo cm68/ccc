@@ -19,6 +19,20 @@ struct macro *macros;
 static char *macparms[MAXPARMS];
 static char mbuf[MAXSYMLEN];
 
+static struct macro *
+macnew(char *text, unsigned char pc)
+{
+    struct macro *m = (struct macro *)permalloc(sizeof(*m));
+
+    m->name = permdup(mbuf);
+    m->mactext = permdup(text);
+    m->parmcount = pc;
+    m->parms = 0;
+    m->next = macros;
+    macros = m;
+    return m;
+}
+
 /* C identifier character classes - used by macexpand to scan ident tokens
  * inside macro replacement text without dragging in ctype.h. */
 unsigned char
@@ -36,7 +50,7 @@ is_id_cont(unsigned char c)
 {
     if (is_id_start(c))
         return 1;
-    return c >= '0' && c <= '9';
+    return (unsigned char)(c - '0') < 10;
 }
 
 static unsigned char
@@ -233,7 +247,6 @@ char
 numval(register char *s, unsigned int *out, unsigned char *wp)
 {
     unsigned int v = 0;
-    unsigned int w;
     char neg = 0;
     unsigned char c;
 
@@ -248,7 +261,7 @@ numval(register char *s, unsigned int *out, unsigned char *wp)
         if (!*s)
             return 0;
         while ((c = *s++)) {
-            if (c >= '0' && c <= '9')
+            if ((unsigned char)(c - '0') < 10)
                 c -= '0';
             else {
                 c |= 0x20;
@@ -273,7 +286,7 @@ numval(register char *s, unsigned int *out, unsigned char *wp)
          */
         s++;
         while ((c = *s++)) {
-            if (c < '0' || c > '7')
+            if ((unsigned char)(c - '0') >= 8)
                 return 0;
             if (v > 8191)
                 return 0;
@@ -281,14 +294,11 @@ numval(register char *s, unsigned int *out, unsigned char *wp)
         }
     } else {
         while ((c = *s++)) {
-            if (c < '0' || c > '9')
+            if ((unsigned char)(c - '0') >= 10)
                 return 0;
-            if (v > 6553)
+            if (v > 6553 || (v == 6553 && c > '5'))
                 return 0;
-            w = v * 10 + (c - '0');
-            if (w < v)
-                return 0;
-            v = w;
+            v = v * 10 + (c - '0');
         }
     }
     if (neg && v > 32768)
@@ -440,7 +450,6 @@ macbuf_init(void)
 void
 addDefine(char *s)
 {
-    struct macro *m;
     char *eq;
     unsigned char namelen;
     char *text;
@@ -474,13 +483,7 @@ addDefine(char *s)
         return;
     }
 
-    m = (struct macro *)permalloc(sizeof(*m));
-    m->name = permdup(mbuf);
-    m->mactext = permdup(text);
-    m->parmcount = 0;
-    m->parms = 0;
-    m->next = macros;
-    macros = m;
+    macnew(text, 0);
 }
 
 /*
@@ -710,10 +713,8 @@ macdefine(char *s)
         return;
     }
 
-    m = (struct macro *)permalloc(sizeof(*m));
-    m->name = permdup(mbuf);
-    m->parmcount = parmcount;
-    m->parms = NULL;  /* NULL means object-like macro */
+    ndefundef(mbuf);	/* a text body shadows an old numeric one */
+    m = macnew(macbuffer, parmcount);
     if (fnlike) {
         if (parmcount) {
             m->parms = (char **)permalloc(sizeof(char *) * parmcount);
@@ -725,10 +726,6 @@ macdefine(char *s)
             m->parms = (char **)1;  /* Non-NULL to indicate function-like */
         }
     }
-    ndefundef(mbuf);	/* a text body shadows an old numeric one */
-    m->mactext = permdup(macbuffer);
-    m->next = macros;
-    macros = m;
 }
 
 /*
@@ -813,7 +810,7 @@ macexpand(register char *s)	/* the symbol we are looking up as a macro */
     macbuf_init();
     if (ndefval(s, &ndv)) {
         fmtstr(fmtlong(macbuffer, ndv), " ");
-        insertmacro(s, macbuffer);	/* insertmacro interns the name */
+        insertmacro(macbuffer);
         return 1;
     }
     m = maclookup(s);
@@ -996,7 +993,7 @@ macexpand(register char *s)	/* the symbol we are looking up as a macro */
     if (d - macbuffer > macpeak)
         macpeak = d - macbuffer;
 #endif
-    insertmacro(m->name, macbuffer);
+    insertmacro(macbuffer);
 
     for (i = 0; i < args; i++)
         free(macparms[i]);

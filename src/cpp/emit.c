@@ -11,8 +11,8 @@ char lexFd = -1;
 static unsigned char ebuf[5];
 
 /* Line tracking for LINENO emission */
-static int lastLine = 0;
-static char *lastName = NULL;
+int lastLine = 0;
+char *lastName = NULL;
 
 /* Brace balance tracking */
 static int braceCount = 0;
@@ -29,19 +29,6 @@ void emit1tok(struct token *t);
  */
 static char *pendstr = NULL;
 static struct token pendtok;
-
-/*
- * Initialize line tracking and emit initial line directive for source file
- */
-void
-emitFileStart(char *file)
-{
-    if (!noLineMarkers) {
-        emitLine(1, file);
-        lastLine = 1;
-        lastName = filename;
-    }
-}
 
 /*
  * Emit a simple token to .x file (1 byte)
@@ -322,7 +309,7 @@ emitChkBraces(void)
         char buf[64];
         fmtstr(buf, "cpp: brace mismatch at EOF: %d unmatched {\n",
                braceCount);
-        write(2, buf, strlen(buf));
+        errout(buf);
         exit(1);
     }
 }

@@ -140,7 +140,7 @@ die(char *fmt, char *arg)
 {
     char buf[140];
     fmtstr(buf, fmt, arg);
-    write(2, buf, strlen(buf));
+    errout(buf);
     exit(1);
 }
 
@@ -219,7 +219,7 @@ addInclude(char *s)
 }
 
 static struct textbuf *
-tbnew(int fd, char *name)
+tbnew(unsigned char fd, char *name)
 {
     struct textbuf *t = (struct textbuf *)xalloc(sizeof(*t));
 
@@ -283,7 +283,7 @@ pushfile(char *name)
  *   sys  - 1 for <file.h> (system), 0 for "file.h" (user)
  */
 void
-insertfile(char *name, int sys)
+insertfile(char *name, unsigned char sys)
 {
 	struct textbuf *t;
     struct include *i;
@@ -387,7 +387,7 @@ found:
  *   macbuf - Expanded macro text (parameter substitutions already done)
  */
 void
-insertmacro(char *name, char *macbuf)
+insertmacro(char *macbuf)
 {
 	struct textbuf *t;
     int l;
@@ -396,7 +396,7 @@ insertmacro(char *name, char *macbuf)
     l = strlen(macbuf);         /* our macro without the terminating null */
 #ifdef DEBUG
     if (VERBOSE(V_MACRO)) {
-        fdprintf(2,"insert macro %s %d $%s$\n", name, l, macbuf);
+        fdprintf(2,"insert macro %d $%s$\n", l, macbuf);
     }
 #endif
     /*

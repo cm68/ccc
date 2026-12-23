@@ -56,6 +56,14 @@ static struct token save_lp;
 static struct token kcur;
 static struct token ktok;
 
+static void ktokout(void);
+static void kfnameout(void);
+static void kout_rtype(void);
+static void krst_rtype(void);
+static void krst_ptype(void);
+static void krst_ptail(void);
+static void ksavecur(void);
+
 /* mid declarator-list at file scope: later declarators share the
  * first one's base type - no implicit int for them */
 unsigned char dlist;
@@ -71,6 +79,12 @@ kout(struct token *t)
 		inagg = 0;
 	kscan(t);
 	out(t);
+}
+
+static void
+ktokout(void)
+{
+	kout(&ktok);
 }
 
 static void
@@ -93,7 +107,7 @@ kouta(unsigned char type, struct token *ref)
 	ktok.v.numeric = 0;
 	ktok.lineno = ref->lineno;
 	ktok.filename = ref->filename;
-	kout(&ktok);
+	ktokout();
 }
 
 static void
@@ -101,7 +115,7 @@ koutt(unsigned char type)
 {
 
 	toksynth(&ktok, type);
-	kout(&ktok);
+	ktokout();
 }
 
 static struct kparm *
@@ -119,7 +133,7 @@ find_kparm(char *name)
 }
 
 static void
-save_ptype(char *name, int stars)
+save_ptype(char *name, unsigned char stars)
 {
 	register struct kparm *pp = find_kparm(name);
 
@@ -138,7 +152,7 @@ save_ptype(char *name, int stars)
 			pp->post_len = ptail_a.count;
 		}
 	}
-	tarr_reset(&ptail_a);
+	krst_ptail();
 	/* base type stays buffered: char *a, *b; reuses it for b */
 }
 
@@ -148,7 +162,7 @@ emit_rettype(void)
 	if (rtype_a.count == 0 && !dlist)
 		kouta(INT, &fname);
 	else
-		koutarr(&rtype_a);
+		kout_rtype();
 }
 
 static void
@@ -170,7 +184,7 @@ emit_ansi(void)
 
 	/* synthesize the implicit int: c0 requires a return type */
 	emit_rettype();
-	kout(&fname);
+	kfnameout();
 	kouta(LPAR, &fname);
 
 	pp = kparms;
@@ -193,7 +207,7 @@ emit_ansi(void)
 		ktok.v.name = pp->name;
 		ktok.lineno = fname.lineno;
 		ktok.filename = fname.filename;
-		kout(&ktok);
+		ktokout();
 		for (j = 0; j < pp->post_len; j++)
 			kout(&pp->post[j]);
 		if (n != 1)
@@ -220,11 +234,11 @@ kreset(void)
 		pp->post_len = 0;
 		pp++;
 	}
-	tarr_reset(&rtype_a);
+	krst_rtype();
 	kp_cnt = 0;
-	tarr_reset(&ptype_a);
+	krst_ptype();
 	tarr_reset(&tail_a);
-	tarr_reset(&ptail_a);
+	krst_ptail();
 	kp_preopen = 0;
 	kp_pdepth = 0;
 }
@@ -244,20 +258,20 @@ kreset(void)
  * machine was in when it gave up.
  */
 static void
-abort_knr(int st)
+abort_knr(unsigned char st)
 {
 	register struct kparm *pp;
 	unsigned char n;
 	unsigned char i;
 
 	emit_rettype();
-	kout(&fname);
+	kfnameout();
 	kout(&save_lp);
 	pp = kparms;
 	n = kp_cnt + 1;
 	while (--n) {
 		toksynthnam(&ktok, SYM, pp->name);
-		kout(&ktok);
+		ktokout();
 		if (n != 1 || st == K_PARAMS)
 			koutt(COMMA);
 		pp++;
@@ -272,15 +286,15 @@ abort_knr(int st)
 			koutt(TIMES);
 		if (cur_pname) {
 			toksynthnam(&ktok, SYM, cur_pname);
-			kout(&ktok);
+			ktokout();
 		}
 		koutarr(&ptail_a);
-		tarr_reset(&ptype_a);
-		tarr_reset(&ptail_a);
+		krst_ptype();
+		krst_ptail();
 		kpp0();
 	}
 	/* in K_PARAMS the ) is still upcoming and flows through */
-	tarr_reset(&rtype_a);
+	krst_rtype();
 	tarr_reset(&tail_a);
 	kp_preopen = 0;
 	kp_cnt = 0;
@@ -291,8 +305,8 @@ abort_knr(int st)
 static void
 kflush(struct token *t)
 {
-	koutarr(&rtype_a);
-	tarr_reset(&rtype_a);
+	kout_rtype();
+	krst_rtype();
 	kp_preopen = 0;
 	if (t->type == BEGIN)
 		pushb(t);
@@ -312,9 +326,57 @@ kpush(struct tokarray *a)
 }
 
 static void
+krst_rtype(void)
+{
+	tarr_reset(&rtype_a);
+}
+
+static void
+krst_ptype(void)
+{
+	tarr_reset(&ptype_a);
+}
+
+static void
+krst_ptail(void)
+{
+	tarr_reset(&ptail_a);
+}
+
+static void
 kcurout(void)
 {
 	kout(&kcur);
+}
+
+static void
+kfnameout(void)
+{
+	kout(&fname);
+}
+
+static void
+kpp_rtype(void)
+{
+	kpush(&rtype_a);
+}
+
+static void
+kpp_tail(void)
+{
+	kpush(&tail_a);
+}
+
+static void
+kpp_ptype(void)
+{
+	kpush(&ptype_a);
+}
+
+static void
+kpp_ptail(void)
+{
+	kpush(&ptail_a);
 }
 
 static void
@@ -327,6 +389,27 @@ static void
 kcurpushb(void)
 {
 	pushb(&kcur);
+}
+
+static void
+kcur_emit(void)
+{
+	if (kcur.type == BEGIN)
+		kcurpushb();
+	else
+		kcurout();
+}
+
+static void
+kout_rtype(void)
+{
+	koutarr(&rtype_a);
+}
+
+static void
+ksavecur(void)
+{
+	save_ptype(cur_pname, kp_stars);
 }
 
 static void knr2(struct token *t);
@@ -345,7 +428,7 @@ knr2(struct token *t)
 	register unsigned char st;
 	register unsigned char ct;
 
-	tarr_reset(&rtype_a);
+	krst_rtype();
 	kp_preopen = 0;
 	if (t->type == SYM) {
 		/* implicit-int definition: fseek(f, o, p) char *f; */
@@ -361,8 +444,8 @@ knr2(struct token *t)
 		ct = kcur.type;
 		if (ct == E_O_F) {
 			if (st == K_RTYPE)
-				koutarr(&rtype_a);
-			tarr_reset(&rtype_a);
+				kout_rtype();
+			krst_rtype();
 			return;
 		}
 
@@ -371,18 +454,18 @@ knr2(struct token *t)
 			/* `( *` of a parenthesized declarator buffers as
 			 * part of the prefix */
 			if (ct == LPAR) {
-				kpush(&rtype_a);
+				kpp_rtype();
 				kp_preopen++;
 				continue;
 			}
 			if (is_type_tok(&kcur) || ct == STAR ||
 			    ct == TIMES) {
-				kpush(&rtype_a);
+				kpp_rtype();
 				continue;
 			}
 			if (ct == SYM) {
 				if (tag_pending(&rtype_a)) {
-					kpush(&rtype_a);
+					kpp_rtype();
 					continue;
 				}
 				tokcpy(&fname, &kcur);
@@ -404,14 +487,11 @@ knr2(struct token *t)
 				dlist = 1;
 			else if (ct == SEMI)
 				dlist = 0;
-			koutarr(&rtype_a);
-			kout(&fname);
-			tarr_reset(&rtype_a);
+			kout_rtype();
+			kfnameout();
+			krst_rtype();
 			kp_preopen = 0;
-			if (ct == BEGIN)
-				kcurpushb();
-			else
-				kcurout();
+			kcur_emit();
 			return;
 
 		case K_PARAMS:
@@ -471,17 +551,17 @@ knr2(struct token *t)
 
 		case K_TAIL:
 			if (ct == RPAR && kp_preopen > 0) {
-				kpush(&tail_a);
+				kpp_tail();
 				kp_preopen--;
 				continue;
 			}
 			if (ct == LPAR) {
-				kpush(&tail_a);
+				kpp_tail();
 				kp_preopen++;
 				continue;
 			}
 			if (kp_preopen > 0) {
-				kpush(&tail_a);
+				kpp_tail();
 				continue;
 			}
 			/* tail complete: reprocess as K_PDECL */
@@ -507,9 +587,9 @@ knr2(struct token *t)
 					return;
 				}
 				if (cur_pname)
-					save_ptype(cur_pname, kp_stars);
+					ksavecur();
 				cur_pname = 0;
-				tarr_reset(&ptype_a);
+				krst_ptype();
 				kp_stars = 0;
 				kp_adim = 0;
 				continue;
@@ -524,7 +604,7 @@ knr2(struct token *t)
 				return;
 			}
 			if (is_type_tok(&kcur)) {
-				kpush(&ptype_a);
+				kpp_ptype();
 				st = K_PTYPE;
 				continue;
 			}
@@ -556,16 +636,13 @@ knr2(struct token *t)
 				continue;
 			}
 			if (ct == RPAR && kp_preopen > 0) {
-				kpush(&tail_a);
+				kpp_tail();
 				kp_preopen--;
 				st = K_TAIL;
 				continue;
 			}
 			abort_knr(st);
-			if (ct == BEGIN)
-				kcurpushb();
-			else
-				kcurout();
+			kcur_emit();
 			return;
 
 		case K_PTYPE:
@@ -577,40 +654,40 @@ knr2(struct token *t)
 			if (kp_pdepth > 0 || ptail_a.count > 0) {
 				if (ct == LPAR) {
 					if (cur_pname)
-						kpush(&ptail_a);
+						kpp_ptail();
 					else
-						kpush(&ptype_a);
+						kpp_ptype();
 					kp_pdepth++;
 					continue;
 				}
 				if (ct == RPAR) {
-					kpush(&ptail_a);
+					kpp_ptail();
 					kp_pdepth--;
 					continue;
 				}
 				if (kp_pdepth > 0) {
 					if (!cur_pname && (ct == STAR ||
 					    ct == TIMES)) {
-						kpush(&ptype_a);
+						kpp_ptype();
 						continue;
 					}
 					if (!cur_pname && ct == SYM) {
 						cur_pname = kcur.v.name;
 						continue;
 					}
-					kpush(&ptail_a);
+					kpp_ptail();
 					continue;
 				}
 				/* depth 0 with a tail: fall through to
 				 * the , / ; handling */
 			}
 			if (ct == LPAR && cur_pname == 0) {
-				kpush(&ptype_a);
+				kpp_ptype();
 				kp_pdepth = 1;
 				continue;
 			}
 			if (is_type_tok(&kcur)) {
-				kpush(&ptype_a);
+				kpp_ptype();
 				continue;
 			}
 			if (ct == STAR || ct == TIMES) {
@@ -619,7 +696,7 @@ knr2(struct token *t)
 			}
 			if (ct == SYM) {
 				if (tag_pending(&ptype_a)) {
-					kpush(&ptype_a);
+					kpp_ptype();
 					continue;
 				}
 				cur_pname = kcur.v.name;
@@ -630,21 +707,21 @@ knr2(struct token *t)
 				unsigned char had_tail = (ptail_a.count > 0);
 
 				if (cur_pname)
-					save_ptype(cur_pname, kp_stars);
+					ksavecur();
 				kpp0();
 				if (had_tail) {
 					/* fn-ptr `( *` prefix is
 					 * per-declarator, no sharing */
-					tarr_reset(&ptype_a);
+					krst_ptype();
 					kp_pdepth = 0;
 				}
 				continue;
 			}
 			if (ct == SEMI) {
 				if (cur_pname)
-					save_ptype(cur_pname, kp_stars);
-				tarr_reset(&ptype_a);
-				tarr_reset(&ptail_a);
+					ksavecur();
+				krst_ptype();
+				krst_ptail();
 				kpp0();
 				st = K_PDECL;
 				continue;
@@ -689,7 +766,7 @@ knr2(struct token *t)
 			    kp_adim == 0) {
 				unsigned char depth = 1;
 
-				kpush(&ptail_a);
+				kpp_ptail();
 				while (depth > 0) {
 					kcurpull();
 		ct = kcur.type;
@@ -699,7 +776,7 @@ knr2(struct token *t)
 						depth++;
 					else if (ct == RBRACK)
 						depth--;
-					kpush(&ptail_a);
+					kpp_ptail();
 				}
 				kp_adim++;
 				kcurpull();
@@ -712,16 +789,13 @@ knr2(struct token *t)
 					return;
 				}
 				/* a plain [] after all: it is one star */
-				tarr_reset(&ptail_a);
+				krst_ptail();
 				kp_stars++;
 				kcurpushb();
 				continue;
 			}
 			abort_knr(st);
-			if (ct == BEGIN)
-				kcurpushb();
-			else
-				kcurout();
+			kcur_emit();
 			return;
 		}
 	}

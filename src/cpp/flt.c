@@ -18,7 +18,7 @@
 extern void pull(struct token *);
 extern unsigned char cfprev;
 extern unsigned char scopedep;
-extern int cfprio(unsigned char);
+extern unsigned char cfprio(unsigned char);
 
 unsigned char flt_active;
 unsigned char fltguard;
@@ -33,6 +33,12 @@ static struct token fcur;
 static struct token otok;
 static struct token ztok;
 static struct token fref;
+
+static void
+fpushout(void)
+{
+	tarr_push(&fout, &fcur);
+}
 static unsigned char fbad, fsaw;
 
 #define FM_MAX 16
@@ -65,7 +71,7 @@ static char *hn[] = {
 	"feq", "fne", "fle", "flt", "fge", "fgt"
 };
 
-static void parse_bin(int, unsigned char *);
+static void parse_bin(unsigned char, unsigned char *);
 static void parse_unary(unsigned char *);
 
 void
@@ -117,7 +123,14 @@ fget(void)
 }
 
 static void
-ogrow(int n)
+fmove(void)
+{
+	fget();
+	fpushout();
+}
+
+static void
+ogrow(unsigned char n)
 {
 
 	toksynth(&ztok, E_O_F);
@@ -142,12 +155,18 @@ oinst(int pos, struct token *t)
 }
 
 static void
+oref(struct token *ref)
+{
+	otok.lineno = ref->lineno;
+	otok.filename = ref->filename;
+}
+
+static void
 oins(int pos, unsigned char type, struct token *ref)
 {
 
 	toksynth(&otok, type);
-	otok.lineno = ref->lineno;
-	otok.filename = ref->filename;
+	oref(ref);
 	oinst(pos, &otok);
 }
 
@@ -156,8 +175,7 @@ oinsym(int pos, char *name, struct token *ref)
 {
 
 	toksynthnam(&otok, SYM, name);
-	otok.lineno = ref->lineno;
-	otok.filename = ref->filename;
+	oref(ref);
 	oinst(pos, &otok);
 }
 
@@ -166,8 +184,7 @@ opush(unsigned char type, struct token *ref)
 {
 
 	toksynth(&otok, type);
-	otok.lineno = ref->lineno;
-	otok.filename = ref->filename;
+	oref(ref);
 	tarr_push(&fout, &otok);
 }
 
@@ -200,8 +217,7 @@ parse_prim(unsigned char *f)
 	cflt = 0;
 	switch (t) {
 	case FNUMBER:
-		fget();
-		tarr_push(&fout, &fcur);
+		fmove();
 		*f = 1;
 		cflt = 1;
 		fsaw = 1;
@@ -209,18 +225,16 @@ parse_prim(unsigned char *f)
 	case NUMBER:
 	case INUMBER:
 	case LNUMBER:
-		fget();
-		tarr_push(&fout, &fcur);
+		fmove();
 		return;
 	case SYM:
 		fget();
 		name = fcur.v.name;
-		tarr_push(&fout, &fcur);
+		fpushout();
 		cflt = vfltfind(name);
 		*f = cflt;
 		if (fpeek()->type == LPAR) {
-			fget();
-			tarr_push(&fout, &fcur);
+			fmove();
 			if (fpeek()->type != RPAR) {
 				for (;;) {
 					parse_bin(13, f);
@@ -228,16 +242,14 @@ parse_prim(unsigned char *f)
 						return;
 					if (fpeek()->type != COMMA)
 						break;
-					fget();
-					tarr_push(&fout, &fcur);
+					fmove();
 				}
 			}
 			if (fpeek()->type != RPAR) {
 				fbad = 1;
 				return;
 			}
-			fget();
-			tarr_push(&fout, &fcur);
+			fmove();
 			*f = cflt = 0;
 			if (vfltfind(name)) {
 				*f = cflt = 1;
@@ -246,15 +258,14 @@ parse_prim(unsigned char *f)
 			return;
 		}
 		if (fpeek()->type == DOT || fpeek()->type == ARROW) {
-			fget();
-			tarr_push(&fout, &fcur);
+			fmove();
 			if (fpeek()->type != SYM) {
 				fbad = 1;
 				return;
 			}
 			fget();
 			name = fcur.v.name;
-			tarr_push(&fout, &fcur);
+			fpushout();
 			*f = cflt = fmfind(name);
 			if (*f)
 				fsaw = 1;
@@ -267,8 +278,7 @@ parse_prim(unsigned char *f)
 		}
 		return;
 	case LPAR:
-		fget();
-		tarr_push(&fout, &fcur);
+		fmove();
 		parse_bin(13, f);
 		if (fbad)
 			return;
@@ -276,8 +286,7 @@ parse_prim(unsigned char *f)
 			fbad = 1;
 			return;
 		}
-		fget();
-		tarr_push(&fout, &fcur);
+		fmove();
 		return;
 	}
 	fbad = 1;
@@ -323,7 +332,7 @@ hop(unsigned char op)
 }
 
 static void
-parse_bin(int limit, unsigned char *f)
+parse_bin(unsigned char limit, unsigned char *f)
 {
 	unsigned char lf, rf, p;
 	int ls, le;
@@ -444,12 +453,7 @@ flt_try(struct token *t)
 	fltguard = 1;
 	parse_bin(13, &f);
 	fltguard = 0;
-	if (fbad || !fsaw) {
-		for (i = 1; i < fin.count; i++)
-			pend_push(&fq, &fin.buf[i]);
-		return;
-	}
-	if (fout.count == 0) {
+	if (fbad || !fsaw || fout.count == 0) {
 		for (i = 1; i < fin.count; i++)
 			pend_push(&fq, &fin.buf[i]);
 		return;

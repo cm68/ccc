@@ -78,7 +78,7 @@ typedef unsigned long dword;
 /*
  * Error codes - simplified for cpp
  */
-typedef int error_t;
+typedef unsigned char error_t;
 #define ER_C_NX     1       /* invalid escape sequence */
 #define ER_C_BC     2       /* bad character constant */
 #define ER_C_CD     3       /* bad numeric constant */
@@ -125,6 +125,7 @@ extern void toksynthnam(struct token *out, unsigned char type, char *name);
 /* String interning - canonical pointer for SYM/LABEL names. */
 extern char *intern(char *s);
 extern int cstrlen(char *s);
+extern long zret(void);
 
 /* Bump arena for never-freed objects (macros, typedefs, interns). */
 extern char *permalloc(unsigned int n);
@@ -148,18 +149,18 @@ struct tokarray {
 	int count;
 	int alloc;
 };
-extern void pend_init(struct pendbuf *p, int initial);
+extern void pend_init(struct pendbuf *p, unsigned char initial);
 extern void pend_push(struct pendbuf *p, struct token *t);
 extern unsigned char pend_has(struct pendbuf *p);
 extern void pend_pop(struct pendbuf *p, struct token *out);
 extern void pend_tok(struct pendbuf *p, unsigned char type);
 extern void pend_buf(struct pendbuf *p, struct token *buf, int len);
-extern void pend_setup(struct pendbuf *p, int initial);
-extern void tarr_setup(struct tokarray *a, int initial);
+extern void pend_setup(struct pendbuf *p, unsigned char initial);
+extern void tarr_setup(struct tokarray *a, unsigned char initial);
 extern unsigned char tag_pending(struct tokarray *a);
 
 /* Dynamic token array functions */
-extern void tarr_init(struct tokarray *a, int initial);
+extern void tarr_init(struct tokarray *a, unsigned char initial);
 extern void tarr_push(struct tokarray *a, struct token *t);
 extern void tarr_reset(struct tokarray *a);
 
@@ -249,8 +250,8 @@ extern struct cond *cond;
 
 /* io.c - input buffer stack */
 extern void pushfile(char *name);
-extern void insertmacro(char *name, char *macbuf);
-extern void insertfile(char *name, int sysdirs);
+extern void insertmacro(char *macbuf);
+extern void insertfile(char *name, unsigned char sysdirs);
 extern void advance();
 extern void ioinit();
 extern void addInclude(char *name);
@@ -276,7 +277,8 @@ extern void macundefine(char *s);
 extern void addDefine(char *s);
 
 /* emit.c - output functions */
-extern void emitFileStart(char *file);
+extern int lastLine;
+extern char *lastName;
 extern void emitToken(unsigned char tok);
 extern void emitLine(int line, char *file);
 extern void emitStructTok(struct token *t);
@@ -285,6 +287,7 @@ extern void emitChkBraces(void);
 
 /* error handling */
 extern void error(char *msg);
+extern void errout(char *buf);
 extern void gripe(error_t err);
 extern char *xalloc(unsigned int n);
 extern void xnomem(void);

@@ -21,8 +21,9 @@ void outat(unsigned char, struct token *);
 void outarr(struct tokarray *);
 void outlab(char, int, char);
 void outgoto(char, int, char);
+void outtsemi(void);
 unsigned char atoperand(unsigned char);
-extern int cfprio(unsigned char);
+extern unsigned char cfprio(unsigned char);
 
 /* normdecl.c: the declaration/aggregate helpers and their tables */
 extern struct tokarray spec_a;
@@ -57,6 +58,24 @@ extern char *fp_name;
 extern char *ks_name, *ks_tag;
 static struct token dcur;
 static struct token atok;
+
+static void
+outdcur(void)
+{
+	out(&dcur);
+}
+
+static void
+sreset(void)
+{
+	tarr_reset(&spec_a);
+}
+
+void
+outspec(void)
+{
+	outarr(&spec_a);
+}
 
 static void
 ksclear(void)
@@ -273,7 +292,7 @@ void
 finish_decl(void)
 {
 	emit_names();
-	tarr_reset(&spec_a);
+	sreset();
 	name_cnt = 0;
 	cur_stars = 0;
 }
@@ -376,7 +395,7 @@ decl2(struct token *t)
 	unsigned char arrd = 0;	/* bracket depth in an array declarator */
 	unsigned char i;
 
-	tarr_reset(&spec_a);
+	sreset();
 	name_cnt = 0;
 	assign_cnt = 0;
 	cur_stars = 0;
@@ -387,15 +406,15 @@ decl2(struct token *t)
 		pull(&dcur);
 		ct = dcur.type;
 		if (ct == E_O_F) {
-			outarr(&spec_a);
-			tarr_reset(&spec_a);
+			outspec();
+			sreset();
 			return 1;
 		}
 
 		if (ct == BEGIN) {
 			if (st == D_AINIT) {
 				idepth++;
-				out(&dcur);
+				outdcur();
 				continue;
 			}
 			if (st == D_DECL || st == D_NAME) {
@@ -419,9 +438,9 @@ decl2(struct token *t)
 				}
 				if (isagg)
 					aggprime();
-				outarr(&spec_a);
-				out(&dcur);
-				tarr_reset(&spec_a);
+				outspec();
+				outdcur();
+				sreset();
 				name_cnt = 0;
 				cur_stars = 0;
 				if (isagg)
@@ -430,16 +449,16 @@ decl2(struct token *t)
 			}
 			/* D_INIT and the rest: straight out (mirrors the
 			 * old intercept; a brace here is broken input) */
-			out(&dcur);
+			outdcur();
 			continue;
 		}
 		if (ct == END) {
 			if (st == D_AINIT) {
 				idepth--;
-				out(&dcur);
+				outdcur();
 				continue;
 			}
-			out(&dcur);
+			outdcur();
 			continue;
 		}
 
@@ -467,11 +486,11 @@ decl2(struct token *t)
 				continue;
 			}
 			/* not a declaration: flush specs, stars, token */
-			outarr(&spec_a);
+			outspec();
 			for (i = 0; i < cur_stars; i++)
 				outt(STAR);
-			out(&dcur);
-			tarr_reset(&spec_a);
+			outdcur();
+			sreset();
 			cur_stars = 0;
 			return 0;
 
@@ -494,7 +513,7 @@ decl2(struct token *t)
 				return 1;
 			}
 			if (ct == STAR) {
-				out(&dcur);
+				outdcur();
 				continue;
 			}
 			if (ct == LPAR || ct == LBRACK) {
@@ -551,13 +570,13 @@ decl2(struct token *t)
 					name_cnt = 0;
 				}
 
-				outarr(&spec_a);
+				outspec();
 				for (i = np->star_count; i > 0; i--)
 					outat(STAR, ref);
 				outsym(np->name, ref);
-				out(&dcur);
+				outdcur();
 				if (ct == LPAR) {
-					tarr_reset(&spec_a);
+					sreset();
 					return 0;
 				}
 				/* the type is kept: declarators after
@@ -568,11 +587,11 @@ decl2(struct token *t)
 				continue;
 			}
 			finish_decl();
-			out(&dcur);
+			outdcur();
 			return 0;
 
 		case D_ARR:
-			out(&dcur);
+			outdcur();
 			arrtok(&dcur);
 			if (ct == LBRACK)
 				arrd++;
@@ -582,7 +601,7 @@ decl2(struct token *t)
 
 		case D_ARRE:
 			if (ct == LBRACK) {
-				out(&dcur);
+				outdcur();
 				arrd = 1;
 				st = D_ARR;
 				continue;
@@ -595,7 +614,7 @@ decl2(struct token *t)
 				 * inline anyway.
 				 */
 				arrdone();
-				out(&dcur);
+				outdcur();
 				pdepth = 0;
 				idepth = 0;
 				st = D_AINIT;
@@ -605,20 +624,20 @@ decl2(struct token *t)
 				/* close this declaration, keep the type:
 				 * char buf[12], *p  ->  two declarations */
 				arrdone();
-				outt(SEMI);
+				outtsemi();
 				st = D_DECL;
 				continue;
 			}
 			if (ct == SEMI) {
 				arrdone();
-				outt(SEMI);
+				outtsemi();
 				finish_decl();
 				return 1;
 			}
 			/* not a shape this splits: flush and step aside */
 			arr_name = 0;
-			out(&dcur);
-			tarr_reset(&spec_a);
+			outdcur();
+			sreset();
 			name_cnt = 0;
 			return 0;
 
@@ -628,16 +647,16 @@ decl2(struct token *t)
 			else if (ct == RPAR)
 				pdepth--;
 			if (ct == COMMA && idepth == 0 && pdepth == 0) {
-				outt(SEMI);
+				outtsemi();
 				st = D_DECL;
 				continue;
 			}
 			if (ct == SEMI && idepth == 0 && pdepth == 0) {
-				outt(SEMI);
+				outtsemi();
 				finish_decl();
 				return 1;
 			}
-			out(&dcur);
+			outdcur();
 			continue;
 
 		case D_INIT:

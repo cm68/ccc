@@ -83,7 +83,7 @@ is_type_tok(struct token *t)
  * First-call init / later-call reset for static buffers.
  */
 void
-tarr_setup(struct tokarray *a, int initial)
+tarr_setup(struct tokarray *a, unsigned char initial)
 {
 	if (!a->buf)
 		tarr_init(a, initial);
@@ -92,7 +92,7 @@ tarr_setup(struct tokarray *a, int initial)
 }
 
 void
-pend_setup(struct pendbuf *p, int initial)
+pend_setup(struct pendbuf *p, unsigned char initial)
 {
 	if (!p->buf)
 		pend_init(p, initial);
@@ -119,7 +119,7 @@ tag_pending(struct tokarray *a)
  * Pending buffer operations - dynamic growth
  */
 void
-pend_init(struct pendbuf *p, int initial)
+pend_init(struct pendbuf *p, unsigned char initial)
 {
 	if (initial < 8) initial = 8;
 	p->buf = (struct token *)xalloc(initial * sizeof(struct token));
@@ -231,7 +231,7 @@ pend_buf(struct pendbuf *p, struct token *buf, int len)
  * Dynamic token array - linear growable array
  */
 void
-tarr_init(struct tokarray *a, int initial)
+tarr_init(struct tokarray *a, unsigned char initial)
 {
 	if (initial < 8) initial = 8;
 	a->buf = (struct token *)xalloc(initial * sizeof(struct token));

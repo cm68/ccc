@@ -145,7 +145,11 @@ process(char *sourcefile)
     ioinit();
 
     /* Emit initial line directive for source file */
-    emitFileStart(sourcefile);
+    if (!noLineMarkers) {
+        emitLine(1, sourcefile);
+        lastLine = 1;
+        lastName = filename;
+    }
 
     /* Prime the lexer - two calls needed to fill cur and next */
     gettoken();

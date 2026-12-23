@@ -206,9 +206,8 @@ internWrite(char *fname)
     int fd, id;
     unsigned char i;
     unsigned int off;
-    unsigned char b[2];
-    int n = nextid - 1;
-    int nb = (n + 7) / 8;
+    unsigned short n = nextid - 1;
+    unsigned short nb = (n + 7) / 8;
     char *once;
     struct ient *e;
 
@@ -220,9 +219,7 @@ internWrite(char *fname)
     if (fd < 0)
         return -1;
     once = permalloc(nb);       /* zeroed */
-    b[0] = n & 0xff;
-    b[1] = (n >> 8) & 0xff;
-    write(fd, (char *)b, 2);
+    write(fd, (char *)&n, 2);
     off = 2 + 2 * n + nb;       /* names sit behind the scores */
     for (i = 0; i < INTERN_HASH; i++) {
         for (e = ipool[i]; e; e = e->next) {
@@ -232,9 +229,7 @@ internWrite(char *fname)
             if (e->id & IDONCE)
                 once[(id - 1) >> 3] |= 1 << ((id - 1) & 7);
             NSEEK(fd, 2 + 2 * (id - 1));
-            b[0] = off & 0xff;
-            b[1] = (off >> 8) & 0xff;
-            write(fd, (char *)b, 2);
+            write(fd, (char *)&off, 2);
             off += strlen(e->name) + 1;
         }
     }
@@ -261,6 +256,12 @@ int
 cstrlen(char *s)
 {
     return (unsigned char)s[0] | ((unsigned char)s[1] << 8);
+}
+
+long
+zret(void)
+{
+    return 0;
 }
 
 /*
@@ -334,7 +335,7 @@ static char *errmsgs[] = {
     "symbol truncated (warning)",   /* ER_W_SYMTRUNC */
 };
 
-extern int exitCode;
+extern char exitCode;
 
 #ifdef CPM
 char printbuf[96];
@@ -385,9 +386,9 @@ xalloc(unsigned int n)
 void
 gripe(error_t err)
 {
-    char *msg = (err < sizeof(errmsgs)/sizeof(errmsgs[0])) ? errmsgs[err] : "unknown error";
+    char *msg = errmsgs[err];
     fmtstr(printbuf, "%s:%d: %s\n", filename ? filename : "?", lineno, msg);
-    write(2, printbuf, strlen(printbuf));
+    errout(printbuf);
     if (err < ER_W_FIRST)  /* Not a warning */
         exitCode = 1;
 }
@@ -490,7 +491,7 @@ static unsigned char cfpri[96] = {
 /*0x78*/ 0,0,0,0,0,0,0,0
 };
 
-int
+unsigned char
 cfprio(unsigned char t)
 {
     if (t >= 0x20 && t < 0x80)
@@ -499,7 +500,7 @@ cfprio(unsigned char t)
 }
 
 long
-capply(unsigned char op, long a, long b)
+capply(long a, long b, unsigned char op)
 {
     switch (op) {
     case PLUS:   return a + b;
@@ -525,7 +526,7 @@ capply(unsigned char op, long a, long b)
 }
 
 long
-cunary(unsigned char op, long a)
+cunary(long a, unsigned char op)
 {
     switch (op) {
     case MINUS:   return -a;

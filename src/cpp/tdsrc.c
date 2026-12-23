@@ -28,6 +28,12 @@ extern void lex_get(struct token *);
  */
 static struct token eqbuf[2];	/* CHAR + the lookahead, at most */
 static struct token etok;
+
+static void
+elex(void)
+{
+	lex_get(&etok);
+}
 static char edef[32];
 static struct token sinktok;
 static struct token srctok;
@@ -69,7 +75,7 @@ enum_prim(struct token *t)
 	gripe(ER_C_EV);
 	if (t->type != END && t->type != E_O_F)
 		lex_get(t);
-	return 0;
+	return zret();
 }
 
 static long
@@ -114,19 +120,19 @@ epull(register struct token *out)
 		return;
 	}
 
-	lex_get(&etok);
+	elex();
 	while (etok.type == ENUM) {
-		lex_get(&etok);			/* consume 'enum' */
+		elex();			/* consume 'enum' */
 		if (etok.type == SYM)
-			lex_get(&etok);		/* tag: documentation only */
+			elex();		/* tag: documentation only */
 
 		if (etok.type == BEGIN) {
 			val = 0;
-			lex_get(&etok);
+			elex();
 			while (etok.type != END && etok.type != E_O_F) {
 				if (etok.type != SYM) {
 					gripe(ER_C_EV);
-					lex_get(&etok);
+					elex();
 					continue;
 				}
 				/* build "NAME=" while the name is live */
@@ -137,19 +143,19 @@ epull(register struct token *out)
 						*p++ = *n++;
 				}
 				*p++ = '=';
-				lex_get(&etok);
+				elex();
 				if (etok.type == ASSIGN) {
-					lex_get(&etok);
+					elex();
 					val = enum_expr(&etok);
 				}
 				fmtlong(p, val);
 				addDefine(edef);
 				val++;
 				if (etok.type == COMMA)
-					lex_get(&etok);
+					elex();
 			}
 			if (etok.type == END)
-				lex_get(&etok);	/* consume '}' */
+				elex();	/* consume '}' */
 			else
 				gripe(ER_C_EV);
 		}
@@ -157,7 +163,7 @@ epull(register struct token *out)
 		/* etok is now the token after the enum construct */
 		if (etok.type == SEMI) {
 			/* bare "enum [tag] { ... };" - swallow entirely */
-			lex_get(&etok);
+			elex();
 			continue;
 		}
 		/* type reference: replace with 'unsigned char' */
@@ -576,6 +582,12 @@ static unsigned char tdbody;	/* mid-body: tdcur is live */
 static unsigned char tdfin;	/* body closed: resume the specs */
 static unsigned char tddepth;
 static struct token tdcur;
+
+static void
+tdpullcur(void)
+{
+	tdpull(&tdcur);
+}
 static unsigned char aftertag;
 
 static void capture2(struct token *t);
@@ -723,7 +735,7 @@ srcget(struct token *out)
 				else if (tdcur.type == END) {
 					if (--tddepth == 0) {
 						pend_push(&tdq, &tdcur);
-						tdpull(&tdcur);
+						tdpullcur();
 						pend_tok(&tdq, SEMI);
 						tdbody = 0;
 						tdfin = 1;
@@ -744,11 +756,11 @@ srcget(struct token *out)
 					 * declaration must still stream.
 					 */
 					if (tdcur.type == SEMI)
-						tdpull(&tdcur);
+						tdpullcur();
 					continue;
 				}
 				pend_push(&tdq, &tdcur);
-				tdpull(&tdcur);
+				tdpullcur();
 				break;
 			}
 		}

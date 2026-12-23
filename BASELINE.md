@@ -120,3 +120,17 @@ After the pass0 size pass on branch `smaller`:
 The peak calculation uses the linked image size above plus the worst-case
 dynamic total. The other passes' baseline numbers are unchanged; only pass0
 was modified in this pass.
+
+## Pass0 second optimization pass
+
+After a further pass0-only pass on branch `smaller`:
+
+| Metric | Baseline | Previous pass0 | Current | Change vs baseline |
+|--------|---------:|---------------:|--------:|-------------------:|
+| pass0 static image | 49,946 | 44,979 | 44,150 | -5,796 (-11.6%) |
+| pass0 text | 44,356 | 39,220 | 38,391 | -5,965 |
+| pass0 data | 5,590 | 5,759 | 5,759 | +169 |
+| worst pass0 dynamic (`pass2/rewrite.c`) | 11,205 | 10,679 | 10,698 | -507 |
+| worst pass0 stack | 832 | 306 | 325 | -507 |
+| worst pass0 gap | 4,042 | 9,535 | 10,345 | +6,303 |
+| worst pass0 peak (image + dynamic) | 61,151 | 55,658 | 54,848 | -6,303 |
