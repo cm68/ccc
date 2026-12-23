@@ -69,18 +69,9 @@ bufacct(long d)
 #endif
 
 /*
- * Check if token type is a type keyword
- */
-int
-is_type_kw(unsigned char type)
-{
-	return token_props[type] & TF_TYPE;
-}
-
-/*
  * Check if token is a type (keyword or typedef name)
  */
-int
+unsigned char
 is_type_tok(struct token *t)
 {
 	/* the source layer dissolved every typedef name, so a type
@@ -113,7 +104,7 @@ pend_setup(struct pendbuf *p, int initial)
  * Is the last buffered token a struct/union keyword?  (The SYM that
  * follows is then a tag, part of the type, not a name.)
  */
-int
+unsigned char
 tag_pending(struct tokarray *a)
 {
 	unsigned char last;
@@ -203,7 +194,7 @@ pend_push(struct pendbuf *p, struct token *t)
 	p->wr = (p->wr + 1) % p->size;
 }
 
-int
+unsigned char
 pend_has(struct pendbuf *p)
 {
 	return p->rd != p->wr;
@@ -216,12 +207,13 @@ pend_pop(struct pendbuf *p, struct token *out)
 	p->rd = (p->rd + 1) % p->size;
 }
 
+static struct token ptok;
+
 void
 pend_tok(struct pendbuf *p, unsigned char type)
 {
-	struct token tmp;
-	toksynth(&tmp, type);
-	pend_push(p, &tmp);
+	toksynth(&ptok, type);
+	pend_push(p, &ptok);
 }
 
 /*

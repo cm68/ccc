@@ -72,7 +72,6 @@ void nd_scan_reset(void);
 int decl(struct token *t);
 void fp_reset(void);
 void mpush(char *tag, unsigned char isu);
-extern char mtop;
 
 extern int cfprio(unsigned char t);
 
@@ -88,22 +87,23 @@ unsigned char cflimit;	/* how much may fold here: after a
 				 * "x - 3 + 2" would reassociate */
 unsigned char incf;
 
-int
-cfoldable(unsigned char t)
-{
-	return t == NUMBER || t == INUMBER || t == LNUMBER ||
-	    t == LPAR || t == MINUS || t == PLUS || t == TWIDDLE ||
-	    t == BANG || t == SIZEOF_KW;
-}
-
 /* is a token type one after which an operand may begin? */
-int
+unsigned char
 atoperand(unsigned char p)
 {
-	if (p == SYM || p == RPAR || p == RBRACK || p == NUMBER ||
-	    p == INUMBER || p == FNUMBER || p == LNUMBER || p == STRING ||
-	    p == INCR || p == DECR)
+	switch (p) {
+	case SYM:
+	case RPAR:
+	case RBRACK:
+	case NUMBER:
+	case INUMBER:
+	case FNUMBER:
+	case LNUMBER:
+	case STRING:
+	case INCR:
+	case DECR:
 		return 0;
+	}
 	return 1;
 }
 
@@ -128,29 +128,28 @@ pull(struct token *t)
 		goto track;
 	}
 	srcget(t);
-	if (!incf && !fltguard && t->type != NEWLINE && t->type != LINENO) {
+	if (!incf && !fltguard && !(token_props[t->type] & TF_LINE)) {
+		unsigned char opnd = atoperand(cfprev);
 		/*
 		 * The paren after if/while/for/switch is structure the
 		 * walker parses, not an expression's - folding
 		 * "while (1)" to "while 1" dismantled the loop.
 		 */
-		if (cfoldable(t->type) && atoperand(cfprev) &&
-		    !(t->type == LPAR && (cfprev == IF ||
-		    cfprev == WHILE || cfprev == FOR ||
-		    cfprev == SWITCH)))
+		if ((token_props[t->type] & TF_CFOLD) && opnd &&
+		    !(t->type == LPAR && (token_props[cfprev] & TF_COND)))
 			dofold(t);
-		if (flt_active && atoperand(cfprev) &&
+		if (flt_active && opnd &&
 		    (!flt_decl_guard || cfprev == ASSIGN) &&
 		    cfprev != DOT && cfprev != ARROW)
 			flt_try(t);
 	}
 track:
-	if (!incf && !fltguard && t->type != NEWLINE && t->type != LINENO) {
+	if (!incf && !fltguard && !(token_props[t->type] & TF_LINE)) {
 		cfprev = t->type;
 		if (t->type == QUES || t->type == COLON)
 			cflimit = 12;
 		else {
-			int p = cfprio(t->type);
+			unsigned char p = cfprio(t->type);
 
 			cflimit = p ? p - 1 : 13;
 		}
@@ -170,27 +169,48 @@ out(struct token *t)
 	emitStructTok(t);
 }
 
+/* synthesized tokens are built in one leaf scratch: out() consumes the
+ * token immediately, so nothing can still be looking at the last one */
+static struct token ntok;
+static struct token runtok;
+static struct token utok;
+static struct token etok;
+static struct token dotok;
+static struct token fortok;
+static struct token eltok;
+static struct token iftok;
+static struct token btok;
+static struct token gctok;
+static struct token cctok;
+static char lbuf[16];
+
 /* synthesize at the lexer's current position - stamp parity with
  * the old filters requires calling this at matching stream offsets */
 void
 outt(unsigned char type)
 {
-	struct token t;
-
-	toksynth(&t, type);
-	out(&t);
+	toksynth(&ntok, type);
+	out(&ntok);
 }
 
 void
 outat(unsigned char type, struct token *ref)
 {
-	struct token t;
+	ntok.type = type;
+	ntok.v.numeric = 0;
+	ntok.lineno = ref->lineno;
+	ntok.filename = ref->filename;
+	out(&ntok);
+}
 
-	t.type = type;
-	t.v.numeric = 0;
-	t.lineno = ref->lineno;
-	t.filename = ref->filename;
-	out(&t);
+void
+outsym(char *name, struct token *ref)
+{
+	ntok.type = SYM;
+	ntok.v.name = name;
+	ntok.lineno = ref->lineno;
+	ntok.filename = ref->filename;
+	out(&ntok);
 }
 
 void
@@ -206,25 +226,19 @@ outarr(struct tokarray *a)
 void
 outlab(char pfx, int num, char sfx)
 {
-	struct token t;
-	char buf[16];
-
-	fmtstr(buf, "__%c%d%c", pfx, num, sfx);
-	toksynthnam(&t, LABEL, intern(buf));
-	out(&t);
+	fmtstr(lbuf, "__%c%d%c", pfx, num, sfx);
+	toksynthnam(&ntok, LABEL, intern(lbuf));
+	out(&ntok);
 	outt(SEMI);
 }
 
 void
 outgoto(char pfx, int num, char sfx)
 {
-	struct token t;
-	char buf[16];
-
 	outt(GOTO);
-	fmtstr(buf, "__%c%d%c", pfx, num, sfx);
-	toksynthnam(&t, SYM, intern(buf));
-	out(&t);
+	fmtstr(lbuf, "__%c%d%c", pfx, num, sfx);
+	toksynthnam(&ntok, SYM, intern(lbuf));
+	out(&ntok);
 }
 
 /*
@@ -235,18 +249,17 @@ outgoto(char pfx, int num, char sfx)
 static void
 copycond(void)
 {
-	struct token t;
-	int d = 0;
+	unsigned char d = 0;
 
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F)
+		pull(&cctok);
+		if (cctok.type == E_O_F)
 			return;
-		if (t.type == LPAR)
+		if (cctok.type == LPAR)
 			d++;
-		else if (t.type == RPAR)
+		else if (cctok.type == RPAR)
 			d--;
-		out(&t);
+		out(&cctok);
 		if (d <= 0)
 			return;
 	}
@@ -261,25 +274,24 @@ copycond(void)
 static void
 grabcond(void)
 {
-	struct token t;
-	int d = 0;
+	unsigned char d = 0;
 
 	tarr_reset(&cond_a);
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F)
+		pull(&gctok);
+		if (gctok.type == E_O_F)
 			return;
-		if (t.type == LPAR) {
+		if (gctok.type == LPAR) {
 			d++;
 			if (d == 1)
 				continue;
-		} else if (t.type == RPAR) {
+		} else if (gctok.type == RPAR) {
 			d--;
 			if (d == 0)
 				return;
 		}
 		if (d > 0)
-			tarr_push(&cond_a, &t);
+			tarr_push(&cond_a, &gctok);
 	}
 }
 
@@ -308,17 +320,16 @@ outcondjmp(char pfx, int n)
 static void
 body(void)
 {
-	struct token t;
 
-	pull(&t);
-	if (t.type == E_O_F)
+	pull(&btok);
+	if (btok.type == E_O_F)
 		return;
 	scopedep++;
-	if (t.type == BEGIN) {
-		stmt(&t);
+	if (btok.type == BEGIN) {
+		stmt(&btok);
 	} else {
 		outt(BEGIN);
-		stmt(&t);
+		stmt(&btok);
 		outt(END);
 	}
 	scopedep--;
@@ -336,58 +347,56 @@ static void do_else(void);
 static void
 do_if(struct token *t0)
 {
-	struct token t;
 
 	out(t0);
 	copycond();
-	pull(&t);
-	if (t.type == E_O_F)
+	pull(&iftok);
+	if (iftok.type == E_O_F)
 		return;
-	if (t.type == BEGIN) {
-		stmt(&t);
-		pull(&t);
-		if (t.type == ELSE) {
-			out(&t);
+	if (iftok.type == BEGIN) {
+		stmt(&iftok);
+		pull(&iftok);
+		if (iftok.type == ELSE) {
+			out(&iftok);
 			do_else();
 			return;
 		}
-		if (t.type != E_O_F)
-			pushb(&t);
+		if (iftok.type != E_O_F)
+			pushb(&iftok);
 		return;
 	}
 	outt(BEGIN);
-	stmt(&t);
-	pull(&t);
-	if (t.type == ELSE) {
+	stmt(&iftok);
+	pull(&iftok);
+	if (iftok.type == ELSE) {
 		outt(END);
-		out(&t);
+		out(&iftok);
 		do_else();
 		return;
 	}
 	outt(END);
-	if (t.type != E_O_F)
-		pushb(&t);
+	if (iftok.type != E_O_F)
+		pushb(&iftok);
 }
 
 /* else body; else-if chains continue without an extra brace level */
 static void
 do_else(void)
 {
-	struct token t;
 
-	pull(&t);
-	if (t.type == E_O_F)
+	pull(&eltok);
+	if (eltok.type == E_O_F)
 		return;
-	if (t.type == IF) {
-		do_if(&t);
+	if (eltok.type == IF) {
+		do_if(&eltok);
 		return;
 	}
-	if (t.type == BEGIN) {
-		stmt(&t);
+	if (eltok.type == BEGIN) {
+		stmt(&eltok);
 		return;
 	}
 	outt(BEGIN);
-	stmt(&t);
+	stmt(&eltok);
 	outt(END);
 }
 
@@ -429,8 +438,7 @@ static void
 do_for(void)
 {
 	int n = next_label++;
-	struct token t;
-	int d = 0;
+	unsigned char d = 0;
 	struct tokarray incr;
 	char obp = brkpfx, ocp = cntpfx, ocs = cntsfx;
 	int obn = brknum, ocn = cntnum;
@@ -438,48 +446,48 @@ do_for(void)
 	/* init: up to the ; at paren depth 1 */
 	tarr_reset(&init_a);
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F)
+		pull(&fortok);
+		if (fortok.type == E_O_F)
 			return;
-		if (t.type == LPAR) {
+		if (fortok.type == LPAR) {
 			d++;
 			if (d == 1)
 				continue;
-		} else if (t.type == RPAR) {
+		} else if (fortok.type == RPAR) {
 			d--;
-		} else if (t.type == SEMI && d == 1) {
+		} else if (fortok.type == SEMI && d == 1) {
 			break;
 		}
 		if (d > 0)
-			tarr_push(&init_a, &t);
+			tarr_push(&init_a, &fortok);
 	}
 
 	/* cond: up to the next ; */
 	tarr_reset(&cond_a);
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F)
+		pull(&fortok);
+		if (fortok.type == E_O_F)
 			return;
-		if (t.type == SEMI)
+		if (fortok.type == SEMI)
 			break;
-		tarr_push(&cond_a, &t);
+		tarr_push(&cond_a, &fortok);
 	}
 
 	/* incr: up to the ) that closes the header */
 	tarr_init(&incr, 16);
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F) {
+		pull(&fortok);
+		if (fortok.type == E_O_F) {
 			free(incr.buf);
 			return;
 		}
-		if (t.type == RPAR) {
+		if (fortok.type == RPAR) {
 			if (--d == 0)
 				break;
-		} else if (t.type == LPAR) {
+		} else if (fortok.type == LPAR) {
 			d++;
 		}
-		tarr_push(&incr, &t);
+		tarr_push(&incr, &fortok);
 	}
 
 	if (init_a.count) {
@@ -516,7 +524,6 @@ static void
 do_do(void)
 {
 	int n = next_label++;
-	struct token t;
 	char obp = brkpfx, ocp = cntpfx, ocs = cntsfx;
 	int obn = brknum, ocn = cntnum;
 
@@ -528,12 +535,12 @@ do_do(void)
 	brkpfx = obp; brknum = obn;
 	cntpfx = ocp; cntnum = ocn; cntsfx = ocs;
 
-	pull(&t);
-	if (t.type == E_O_F)
+	pull(&dotok);
+	if (dotok.type == E_O_F)
 		return;
-	if (t.type != WHILE) {
+	if (dotok.type != WHILE) {
 		/* not the trailing while: close the loop and step aside */
-		pushb(&t);
+		pushb(&dotok);
 		outlab('D', n, 'C');
 		outlab('D', n, 'B');
 		return;
@@ -552,9 +559,9 @@ do_do(void)
 	}
 	outlab('D', n, 'B');
 	/* the source's trailing ; is the loop's own now */
-	pull(&t);
-	if (t.type != E_O_F && t.type != SEMI)
-		out(&t);
+	pull(&dotok);
+	if (dotok.type != E_O_F && dotok.type != SEMI)
+		out(&dotok);
 }
 
 /* switch passes through; it just gains its break label at the end */
@@ -586,54 +593,58 @@ do_switch(struct token *t0)
 static void
 exprstmt(struct token *t)
 {
-	struct token cur;
+	register unsigned char ct;
 
-	tokcpy(&cur, t);
+	tokcpy(&etok, t);
+	ct = etok.type;
 	for (;;) {
-		if (cur.type == E_O_F)
+		if (ct == E_O_F)
 			return;
-		if (cur.type == SEMI) {
-			out(&cur);
+		if (ct == SEMI) {
+			out(&etok);
 			return;
 		}
-		if (cur.type == END) {
+		if (ct == END) {
 			/* statement ran into its block's close */
-			pushb(&cur);
+			pushb(&etok);
 			return;
 		}
-		if (cur.type == COLON) {
-			out(&cur);
-			pull(&cur);
-			if (cur.type == E_O_F)
+		if (ct == COLON) {
+			out(&etok);
+			pull(&etok);
+			ct = etok.type;
+			if (ct == E_O_F)
 				return;
-			stmt(&cur);
+			stmt(&etok);
 			return;
 		}
-		if ((token_props[cur.type] & (TF_COND | TF_DO | TF_ELSE)) ||
-		    cur.type == BREAK || cur.type == CONTINUE) {
+		if ((token_props[ct] & (TF_COND | TF_DO)) ||
+		    ct == BREAK || ct == CONTINUE) {
 			/*
 			 * A control keyword mid-stream: after a LABEL
 			 * token (ident: is one lexeme), or broken input.
 			 * The filters engaged on these anywhere; so does
 			 * the dispatch.
 			 */
-			stmt(&cur);
+			stmt(&etok);
 			return;
 		}
-		if (is_type_tok(&cur)) {
-			if (decl(&cur))
+		if (is_type_tok(&etok)) {
+			if (decl(&etok))
 				return;
-			pull(&cur);
+			pull(&etok);
+			ct = etok.type;
 			continue;
 		}
-		if (cur.type == BEGIN) {
+		if (ct == BEGIN) {
 			/* a block: a labeled compound statement lands
 			 * here; its contents are statements */
-			stmt(&cur);
+			stmt(&etok);
 			return;
 		}
-		out(&cur);
-		pull(&cur);
+		out(&etok);
+		pull(&etok);
+			ct = etok.type;
 	}
 }
 
@@ -644,7 +655,6 @@ exprstmt(struct token *t)
 static void
 stmt(struct token *t)
 {
-	struct token u;
 
 	switch (t->type) {
 	case BEGIN:
@@ -652,17 +662,17 @@ stmt(struct token *t)
 		bdepth++;
 		scopedep++;
 		for (;;) {
-			pull(&u);
-			if (u.type == E_O_F)
+			pull(&utok);
+			if (utok.type == E_O_F)
 				return;
-			if (u.type == END) {
+			if (utok.type == END) {
 				bdepth--;
 				scopedep--;
 				vpop();
-				out(&u);
+				out(&utok);
 				return;
 			}
-			stmt(&u);
+			stmt(&utok);
 		}
 
 	case IF:
@@ -704,9 +714,9 @@ stmt(struct token *t)
 			outgoto(cntpfx, cntnum, cntsfx);
 		else
 			out(t);
-		pull(&u);
-		if (u.type != E_O_F)
-			exprstmt(&u);
+		pull(&utok);
+		if (utok.type != E_O_F)
+			exprstmt(&utok);
 		return;
 
 	case SEMI:
@@ -718,9 +728,9 @@ stmt(struct token *t)
 			if (decl(t))
 				return;
 			/* flushed mid-stream: the statement continues */
-			pull(&u);
-			if (u.type != E_O_F)
-				exprstmt(&u);
+			pull(&utok);
+			if (utok.type != E_O_F)
+				exprstmt(&utok);
 			return;
 		}
 		exprstmt(t);
@@ -759,37 +769,39 @@ norm_init(void)
 void
 norm_run(void)
 {
-	struct token t;
+
+	register unsigned char ct;
 
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F)
+		pull(&runtok);
+		ct = runtok.type;
+		if (ct == E_O_F)
 			return;
 		/*
 		 * A function's parameter list is followed by its body,
 		 * or by a ; when it is only a prototype.  Anything but
 		 * the body drops the pending parameters.
 		 */
-		if (flt_active && t.type != BEGIN &&
-		    t.type != NEWLINE && t.type != LINENO)
+		if (flt_active && ct != BEGIN &&
+		    !(token_props[ct] & TF_LINE))
 			flt_pclear();
-		if (t.type == BEGIN) {
-			if (normdecl_begin(&t))
+		if (ct == BEGIN) {
+			if (normdecl_begin(&runtok))
 				continue;
-			stmt(&t);
+			stmt(&runtok);
 			/* the next file-scope token starts a declaration */
 			nd_scan_reset();
 			continue;
 		}
-		if (t.type == SYM || is_type_tok(&t)) {
+		if (ct == SYM || is_type_tok(&runtok)) {
 			/* a declaration or K&R function head */
-			knr(&t);
+			knr(&runtok);
 			continue;
 		}
-		kout(&t);
-		if (t.type == COMMA)
+		kout(&runtok);
+		if (ct == COMMA)
 			dlist = 1;
-		else if (t.type == SEMI)
+		else if (ct == SEMI)
 			dlist = 0;
 	}
 }

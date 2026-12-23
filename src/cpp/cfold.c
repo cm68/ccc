@@ -134,7 +134,7 @@ vflt(char *name)
 		v->flt = 1;
 }
 
-int
+unsigned char
 vfltfind(char *name)
 {
 	struct vreg *v = vfind(name);
@@ -169,11 +169,18 @@ kwsz(unsigned char c, unsigned short base)
 	return base;
 }
 
-int
+unsigned char
 szkw(unsigned char c)
 {
-	return c == CHAR || c == SHORT || c == INT || c == LONG ||
-	    c == UNSIGNED;
+	switch (c) {
+	case CHAR:
+	case SHORT:
+	case INT:
+	case LONG:
+	case UNSIGNED:
+		return 1;
+	}
+	return 0;
 }
 
 /*
@@ -210,7 +217,7 @@ static unsigned char cflit;	/* the value came straight from a literal */
 
 static unsigned char cfdir;	/* directive mode: tokens from cur */
 
-static int
+static unsigned char
 cfstep(void)
 {
 	if (cfdir) {
@@ -230,6 +237,40 @@ cfstep(void)
 
 static long cfxp(int limit);
 static long cfsizeof(void);
+
+static long
+cfzero(void)
+{
+	return 0;
+}
+
+static long
+cfbail(void)
+{
+	cfbad = 1;
+	return 0;
+}
+
+static unsigned short
+cfbrk(void)
+{
+	unsigned short cnt;
+
+	if (cfstep() || !(token_props[cfcur.type] & TF_NUM)) {
+		cfbad = 1;
+		return 0;
+	}
+	cnt = (unsigned short)cfcur.v.numeric;
+	if (cfstep())
+		return 0;
+	if (cfcur.type != RBRACK) {
+		cfbad = 1;
+		return 0;
+	}
+	if (cfstep())
+		return 0;
+	return cnt;
+}
 
 static long
 cfpm(void)
@@ -255,11 +296,11 @@ cfpm(void)
 		cfuns = cfcur.type == NUMBER && v > 255;
 		cflit = 1;
 		if (cfstep())
-			return 0;
+			return cfzero();
 		return v;
 	case LPAR:
 		if (cfstep())
-			return 0;
+			return cfzero();
 		/*
 		 * A type cast, "(type)expr".  The folder's own arithmetic is
 		 * long-wide - capply works in long - so a widening cast only
@@ -283,17 +324,16 @@ cfpm(void)
 					uns = 1;
 				size = kwsz(cfcur.type, size);
 				if (cfstep())
-					return 0;
+					return cfzero();
 			}
 			if (cfcur.type != RPAR) {
-				cfbad = 1;
-				return 0;
+				return cfbail();
 			}
 			cfstep();
 			cfops++;
 			v = cfpm();
 			if (cfbad)
-				return 0;
+				return cfzero();
 			/* the cast's width is the answer's, whatever came in */
 			cflong = size > 2;
 			if (size == 2)
@@ -303,21 +343,20 @@ cfpm(void)
 			cflit = 0;
 			if (size == 1) {
 				v &= 0xff;
-				if (!uns && (v & 0x80))
-					v |= ~0xffL;
+				if (!uns)
+					v = (long)(char)v;
 			} else if (size == 2) {
 				v &= 0xffff;
-				if (!uns && (v & 0x8000))
-					v |= ~0xffffL;
+				if (!uns)
+					v = (long)(short)v;
 			}
 			return v;
 		}
 		v = cfxp(13);
 		if (cfbad)
-			return 0;
+			return cfzero();
 		if (cfcur.type != RPAR) {
-			cfbad = 1;
-			return 0;
+			return cfbail();
 		}
 		cfstep();
 		cfops++;	/* parens count: (5) folds to 5 */
@@ -328,7 +367,7 @@ cfpm(void)
 	case TWIDDLE:
 		op = cfcur.type;
 		if (cfstep())
-			return 0;
+			return cfzero();
 		cfops++;
 		v = cfpm();
 		tuns = cfuns;
@@ -344,8 +383,7 @@ cfpm(void)
 		 */
 		if (tuns && (op == MINUS || op == TWIDDLE) &&
 		    !(op == MINUS && cflit)) {
-			cfbad = 1;
-			return 0;
+			return cfbail();
 		}
 		v = cunary(op, v);
 		if (op == BANG) {
@@ -365,16 +403,15 @@ cfpm(void)
 		 * a directive operand */
 		if (cfdir) {
 			cfstep();
-			return 0;
+			return cfzero();
 		}
 		if (cfcur.type == SIZEOF_KW) {
 			if (cfstep())
-				return 0;
+				return cfzero();
 			return cfsizeof();
 		}
 	}
-	cfbad = 1;
-	return 0;
+	return cfbail();
 }
 
 /*
@@ -397,123 +434,92 @@ cfsizeof(void)
 	if (cfcur.type == LPAR) {
 		parens = 1;
 		if (cfstep())
-			return 0;
+			return cfzero();
 	}
 	while (cfcur.type == STAR) {
 		stars++;
 		if (cfstep())
-			return 0;
+			return cfzero();
 	}
 	if (cfcur.type == FLOAT || cfcur.type == DOUBLE) {
 		kind = 1;
 		base = 4;		/* the long representation */
 		if (cfstep())
-			return 0;
+			return cfzero();
 	} else if (szkw(cfcur.type)) {
 		kind = 1;
 		while (szkw(cfcur.type)) {
 			base = kwsz(cfcur.type, base);
 			if (cfstep())
-				return 0;
+				return cfzero();
 		}
 	} else if (cfcur.type == STRUCT || cfcur.type == UNION) {
 		kind = 1;
 		if (cfstep())
-			return 0;
+			return cfzero();
 		if (cfcur.type != SYM) {
-			cfbad = 1;
-			return 0;
+			return cfbail();
 		}
 		base = stfind(cfcur.v.name);
 		if (cfstep())
-			return 0;
-	} else if (cfcur.type == SYM && !stars) {
+			return cfzero();
+	} else if (cfcur.type == SYM && stars <= 1) {
 		if ((vr = vfind(cfcur.v.name)) == 0) {
-			cfbad = 1;
-			return 0;
+			return cfbail();
 		}
-		ans = vr->total;
-		if (cfstep())
-			return 0;
-		if (cfcur.type == LBRACK) {
-			ans = vr->elem;	/* any constant index */
+		if (!stars) {
+			ans = vr->total;
 			if (cfstep())
-				return 0;
-			if (cfcur.type != NUMBER &&
-			    cfcur.type != INUMBER) {
-				cfbad = 1;
-				return 0;
+				return cfzero();
+			if (cfcur.type == LBRACK) {
+				ans = vr->elem;	/* any constant index */
+				cfbrk();
+				if (cfbad)
+					return cfzero();
 			}
-			if (cfstep())
-				return 0;
-			if (cfcur.type != RBRACK) {
-				cfbad = 1;
-				return 0;
+		} else {
+			if (!vr->deref) {
+				return cfbail();
 			}
+			ans = vr->deref;
 			if (cfstep())
-				return 0;
+				return cfzero();
 		}
-	} else if (cfcur.type == SYM && stars == 1) {
-		if ((vr = vfind(cfcur.v.name)) == 0 || !vr->deref) {
-			cfbad = 1;
-			return 0;
-		}
-		ans = vr->deref;
-		if (cfstep())
-			return 0;
 	} else {
-		cfbad = 1;
-		return 0;
+		return cfbail();
 	}
 	/* a member selection, call, or further subscript reaches past
 	 * what the registry priced - replay for pass1 */
-	if (cfcur.type == DOT || cfcur.type == ARROW ||
-	    (!kind && (cfcur.type == LBRACK || cfcur.type == LPAR))) {
-		cfbad = 1;
-		return 0;
-	}
+	if (cfcur.type == DOT || cfcur.type == ARROW)
+		return cfbail();
+	if (!kind && (cfcur.type == LBRACK || cfcur.type == LPAR))
+		return cfbail();
 	if (kind) {
 		while (cfcur.type == STAR) {
 			stars++;
 			if (cfstep())
-				return 0;
+				return cfzero();
 		}
 		ans = stars ? 2 : base;
 		/* the abstract array a typedef'd array becomes -
 		 * pass1 never could read one */
 		while (cfcur.type == LBRACK) {
-			unsigned short cnt;
+			unsigned short cnt = cfbrk();
 
-			if (cfstep())
-				return 0;
-			if (cfcur.type != NUMBER &&
-			    cfcur.type != INUMBER) {
-				cfbad = 1;
-				return 0;
-			}
-			cnt = (unsigned short)cfcur.v.numeric;
-			if (cfstep())
-				return 0;
-			if (cfcur.type != RBRACK) {
-				cfbad = 1;
-				return 0;
-			}
+			if (cfbad)
+				return cfzero();
 			ans *= cnt;
-			if (cfstep())
-				return 0;
 		}
 	}
 	if (parens) {
 		if (cfcur.type != RPAR) {
-			cfbad = 1;
-			return 0;
+			return cfbail();
 		}
 		if (cfstep())
-			return 0;
+			return cfzero();
 	}
 	if (!ans) {
-		cfbad = 1;
-		return 0;
+		return cfbail();
 	}
 	cfops++;
 	cfbin = 1;	/* an operation: pass1 types its answer int */
@@ -527,31 +533,30 @@ static long
 cfxp(int limit)
 {
 	long v, m;
-	int p;
-	unsigned char op, luns, runs, tuns, funs;
-	unsigned char lw, rw, tw, fw;
+	unsigned char p;
+	unsigned char op, luns, runs;
+	unsigned char lw, rw;
 
 	v = cfpm();
 	for (;;) {
 		if (cfbad)
-			return 0;
+			return cfzero();
 		p = cfprio(cfcur.type);
 		if (!p || p > limit)
 			return v;
 		if (cfcur.type == QUES) {
 			if (cfstep())
-				return 0;
+				return cfzero();
 			m = cfxp(13);
 			if (cfbad)
-				return 0;
-			tuns = cfuns;
-			tw = cflong;
+				return cfzero();
+			luns = cfuns;
+			lw = cflong;
 			if (cfcur.type != COLON) {
-				cfbad = 1;
-				return 0;
+				return cfbail();
 			}
 			if (cfstep())
-				return 0;
+				return cfzero();
 			/* spelled if/else: pass2 miscompiles a
 			 * long-valued ?: (garbage arm) - the first
 			 * code to want one; see the pin note */
@@ -559,11 +564,11 @@ cfxp(int limit)
 				cfxp(12);	/* consume, keep m */
 			else
 				m = cfxp(12);
-			funs = cfuns;
-			fw = cflong;
+			runs = cfuns;
+			rw = cflong;
 			v = m;
-			cfuns = tuns || funs;
-			cflong = tw || fw;
+			cfuns = luns || runs;
+			cflong = lw || rw;
 			if (cfuns && !cflong)
 				v &= 0xffff;
 			cflit = 0;
@@ -572,12 +577,12 @@ cfxp(int limit)
 		}
 		op = cfcur.type;
 		if (cfstep())
-			return 0;
+			return cfzero();
 		luns = cfuns;
 		lw = cflong;
 		m = cfxp(p - 1);
 		if (cfbad)
-			return 0;
+			return cfzero();
 		runs = cfuns;
 		rw = cflong;
 		/*
@@ -592,8 +597,7 @@ cfxp(int limit)
 		if ((luns || runs) &&
 		    ((op >= DIV && op <= RSHIFT) ||
 		     (op >= EQ && op <= GT))) {
-			cfbad = 1;
-			return 0;
+			return cfbail();
 		}
 		v = capply(op, v, m);
 		cfops++;
@@ -605,22 +609,30 @@ cfxp(int limit)
 		 * printf argument and put a widened constant in front of
 		 * pass1.
 		 */
-		if (op == EQ || op == NEQ || op == LT || op == GT ||
-		    op == LE || op == GE || op == LAND || op == LOR) {
+		switch (op) {
+		case EQ:
+		case NEQ:
+		case LT:
+		case GT:
+		case LE:
+		case GE:
+		case LAND:
+		case LOR:
 			cflong = 0;
 			cfuns = 0;
-		} else {
+			break;
+		case LSHIFT:
 			/* a shift keeps the left operand's type */
-			if (op == LSHIFT) {
-				cfuns = luns;
-				cflong = lw;
-			} else {
-				cfuns = luns || runs;
-				cflong = lw || rw;
-			}
-			if (cfuns && !cflong)
-				v &= 0xffff;
+			cfuns = luns;
+			cflong = lw;
+			break;
+		default:
+			cfuns = luns || runs;
+			cflong = lw || rw;
+			break;
 		}
+		if (cfuns && !cflong)
+			v &= 0xffff;
 		cflit = 0;
 	}
 }

@@ -21,8 +21,7 @@ void outat(unsigned char, struct token *);
 void outarr(struct tokarray *);
 void outlab(char, int, char);
 void outgoto(char, int, char);
-int cfoldable(unsigned char);
-int atoperand(unsigned char);
+unsigned char atoperand(unsigned char);
 extern int cfprio(unsigned char);
 
 /* declaration buffers (a declaration never nests inside another) */
@@ -48,7 +47,7 @@ int
 specs_static(void)
 {
 	register struct token *tp = spec_a.buf;
-	int n = spec_a.count;
+	unsigned char n = spec_a.count;
 
 	while (n--) {
 		if (tp->type == STATIC)
@@ -79,9 +78,8 @@ emit_decl(void)
 	register struct dname *np;
 	unsigned char n;
 	struct dinit *ap;
-	int j;
-	int keep = specs_static();
-	struct token tmp;
+	unsigned char j;
+	unsigned char keep = specs_static();
 	struct token *ref = &spec_a.buf[0];
 
 	outarr(&spec_a);
@@ -91,11 +89,7 @@ emit_decl(void)
 	while (--n) {
 		for (j = np->star_count; j > 0; j--)
 			outat(STAR, ref);
-		tmp.type = SYM;
-		tmp.v.name = np->name;
-		tmp.lineno = ref->lineno;
-		tmp.filename = ref->filename;
-		out(&tmp);
+		outsym(np->name, ref);
 		if (keep && (ap = init_for(np->name))) {
 			outat(ASSIGN, ref);
 			for (j = 0; j < ap->init_len; j++)
@@ -114,19 +108,14 @@ emit_assigns(void)
 {
 	register struct dinit *ap;
 	unsigned char n;
-	int j;
-	struct token tmp;
+	unsigned char j;
 	struct token *ref;
 
 	ap = assigns;
 	n = assign_cnt + 1;
 	while (--n) {
 		ref = ap->init_len > 0 ? &ap->init[0] : &spec_a.buf[0];
-		tmp.type = SYM;
-		tmp.v.name = ap->name;
-		tmp.lineno = ref->lineno;
-		tmp.filename = ref->filename;
-		out(&tmp);
+		outsym(ap->name, ref);
 		outat(ASSIGN, ref);
 		for (j = 0; j < ap->init_len; j++)
 			out(&ap->init[j]);
@@ -152,18 +141,14 @@ void
 save_init(char *name)
 {
 	if (assign_cnt < ASSIGN_MAX && dini_a.count > 0) {
-		register struct token *d;
-		struct token *s;
 		struct dinit *ap;
 		int n;
 
 		n = dini_a.count;
 		ap = &assigns[assign_cnt++];
 		ap->name = name;
-		d = ap->init = (struct token *)xalloc(n * sizeof(struct token));
-		s = dini_a.buf;
-		while (n--)
-			tokcpy(d++, s++);
+		ap->init = (struct token *)xalloc(n * sizeof(struct token));
+		memcpy(ap->init, dini_a.buf, n * sizeof(struct token));
 		ap->init_len = dini_a.count;
 	}
 	tarr_reset(&dini_a);
@@ -188,30 +173,34 @@ unsigned char spec_flt;
 unsigned short specbase(void)
 {
 	unsigned short base = 0;
-	int i;
+	unsigned char i;
 
 	spec_isagg = 0;
 	spec_flt = 0;
 	for (i = 0; i < spec_a.count; i++) {
 		unsigned char c = spec_a.buf[i].type;
 
-		if (c == STRUCT || c == UNION) {
+		switch (c) {
+		case STRUCT:
+		case UNION:
 			spec_isagg = 1;
 			if (i + 1 < spec_a.count &&
 			    spec_a.buf[i+1].type == SYM) {
 				return stfind(spec_a.buf[i+1].v.name);
 			}
 			return 0;
-		}
-		if (c == ENUM)
+		case ENUM:
 			return 0;
-		if (c == FLOAT || c == DOUBLE) {
+		case FLOAT:
+		case DOUBLE:
 			spec_flt = 1;
 			base = 4;
-			continue;
+			break;
+		default:
+			if (szkw(c))
+				base = kwsz(c, base);
+			break;
 		}
-		if (szkw(c))
-			base = kwsz(c, base);
 	}
 	return base;
 }
@@ -264,7 +253,7 @@ arrtok(struct token *t)
 {
 	if (!arr_name)
 		return;
-	if (t->type == NUMBER || t->type == INUMBER) {
+	if (token_props[t->type] & TF_NUM) {
 		unsigned short v = (unsigned short)t->v.numeric;
 
 		arr_cnt = arr_cnt ? arr_cnt * v : v;
@@ -297,22 +286,22 @@ struct mframe {
 	char *tag;
 	unsigned short off;
 	unsigned short base;
-	unsigned short arr;
 	unsigned char isunion;
-	unsigned char ptr;
-	unsigned char nbrk;
 	unsigned char pd;
 	unsigned char inbrk;
+	unsigned char bad;
+	unsigned char arr;
+	unsigned char ptr;
+	unsigned char nbrk;
 	unsigned char name;	/* the declarator's name has been seen */
 	unsigned char fn;	/* inside the function's parameter list */
-	unsigned char bad;
 	unsigned char flt;
 	char *mname;
 };
 #define MAXMFR 4
 struct mframe mfr[MAXMFR];
 unsigned char mfeed;	/* aggrpass feeds the pricer */
-char mtop = -1;
+struct mframe *mtop = mfr;
 unsigned char msawtag;
 char *mtag;
 unsigned char mkind;
@@ -334,13 +323,7 @@ mmember(struct mframe *m)
 		m->off += sz;
 	if (flt_active && m->mname && m->flt && !m->ptr && !m->nbrk)
 		fmadd(m->mname);
-	m->ptr = 0;
-	m->arr = 0;
-	m->nbrk = 0;
-	m->name = 0;
-	m->fn = 0;
-	m->flt = 0;
-	m->mname = 0;
+	memset((char *)&m->arr, 0, 8);
 }
 
 void
@@ -348,43 +331,31 @@ mpush(char *tag, unsigned char isu)
 {
 	struct mframe *m;
 
-	if (mtop + 1 >= MAXMFR) {
+	if (mtop >= mfr + MAXMFR) {
 		mfr[MAXMFR - 1].bad = 1;
 		return;
 	}
-	m = &mfr[(int)++mtop];
+	m = mtop++;
+	memset((char *)m, 0, sizeof(*m));
 	m->tag = tag;
-	m->off = 0;
-	m->base = 0;
-	m->arr = 0;
 	m->isunion = isu;
-	m->ptr = 0;
-	m->nbrk = 0;
-	m->pd = 0;
-	m->inbrk = 0;
-	m->name = 0;
-	m->fn = 0;
-	m->bad = 0;
-	m->flt = 0;
-	m->mname = 0;
 }
 
 void
 mpop(void)
 {
-	struct mframe *m = &mfr[(int)mtop];
+	struct mframe *m = --mtop;
 
 	/* an anonymous body has no tag to register under, which is why
 	 * mpush takes a null one; the size is still the enclosing
 	 * member's, and mpop below hands it up */
 	if (!m->bad && m->tag)
 		stadd(m->tag, m->off);
-	mtop--;
-	if (mtop >= 0) {
+	if (mtop > mfr) {
 		/* "} name;" continues as the enclosing member */
 		if (m->bad)
-			mfr[(int)mtop].bad = 1;
-		mfr[(int)mtop].base = m->off;
+			mtop[-1].bad = 1;
+		mtop[-1].base = m->off;
 	}
 }
 
@@ -393,7 +364,7 @@ mtok(struct token *t)
 {
 	struct mframe *m;
 
-	if (t->type == NEWLINE || t->type == LINENO)
+	if ((token_props[t->type] & TF_LINE))
 		return;
 	if (msawtag) {
 		msawtag = 0;
@@ -404,14 +375,14 @@ mtok(struct token *t)
 		mtag = 0;
 		/* anonymous body: the kind survives to the BEGIN */
 	}
-	if (t->type == STRUCT || t->type == UNION) {
+	if (token_props[t->type] & TF_AGG) {
 		msawtag = 1;
 		mkind = (t->type == UNION) ? 2 : 1;
 		return;
 	}
-	if (mtop < 0)
+	if (mtop == mfr)
 		return;
-	m = &mfr[(int)mtop];
+	m = mtop - 1;
 	if (mkind && t->type == BEGIN) {
 		mpush(mtag, mkind == 2);
 		mtag = 0;
@@ -427,7 +398,7 @@ mtok(struct token *t)
 		mkind = 0;
 	}
 	if (m->inbrk) {
-		if (t->type == NUMBER || t->type == INUMBER)
+		if (token_props[t->type] & TF_NUM)
 			m->arr = m->arr ? m->arr *
 			    (unsigned short)t->v.numeric
 			    : (unsigned short)t->v.numeric;
@@ -601,7 +572,7 @@ normdecl_reset(void)
 	name_cnt = 0;
 	assign_cnt = 0;
 	cur_stars = 0;
-	mtop = -1;
+	mtop = mfr;
 	mfeed = 0;
 	msawtag = 0;
 	mtag = 0;

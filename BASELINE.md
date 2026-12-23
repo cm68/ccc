@@ -1,0 +1,122 @@
+# Compiler Memory Baseline
+
+Measured on 2026-12-22 from branch `smaller` at commit `fc8dd97`, using the
+native Micronix compiler passes built by the ccc tree (`destmicronix/libexec/`)
+and the Micronix user-mode simulator (`tests/sim`) with `-S` process accounting.
+
+## Method
+
+The measurement runs every pass over the compiler's own 59 C sources:
+
+- `src/cpp`: 18 sources
+- `src/pass1`: 26 sources
+- `src/pass2`: 10 sources
+- `src/peep`: 5 sources
+
+For each source, the full pass chain is run under usersim:
+
+```text
+/bin/pass0 -DCCC -iinc -I<source-dir> -Ilib -Iinc -o s <source-dir>/<file>.c
+/bin/c0 s.x s.ast s.dat
+/bin/c1 s.ast s.dat s.s
+/bin/peep s.s s.p
+```
+
+Headers are staged beside the sources (`inc` from `src/include`, `lib` from
+`src/ccclib`, and each pass directory's own headers). Sources whose `.ast` is
+empty are not passed to `c1`/`peep`.
+
+For each pass, the worst case is the source with the largest usersim `total`
+(equivalently the smallest `gap`). Usersim reports:
+
+- `stack`: grown stack bytes
+- `heap`: grown break/heap bytes
+- `total`: `stack + heap`, dynamic memory used by the pass
+- `gap`: free bytes remaining between the break and the stack low-water mark
+
+Static image size is `text + data + bss` from `mxsize` on the corresponding
+native pass binary. `Peak` is `image + total` (an approximate pass footprint;
+it excludes the 0x100 load offset and initial argument/stack overhead).
+
+## Worst-case result per pass
+
+| Pass | Worst-case source | Source bytes | Image (text+data+bss) | Stack | Heap | Dynamic total | Gap | Peak |
+|------|-------------------|-------------:|----------------------:|------:|-----:|--------------:|----:|-----:|
+| `pass0` | `src/pass2/rewrite.c` | 37,203 | 49,946 | 832 | 10,373 | 11,205 | 4,042 | 61,151 |
+| `c0` | `src/pass2/lower.c` | 110,047 | 47,875 | 1,077 | 10,836 | 11,913 | 5,455 | 59,788 |
+| `c1` | `src/pass1/fold.c` | 18,533 | 57,298 | 861 | 2,048 | 2,909 | 5,036 | 60,207 |
+| `peep` | `src/pass2/rewrite.c` | 37,203 | 49,291 | 1,112 | 6,700 | 7,812 | 8,148 | 57,103 |
+
+## Static image vs dynamic memory
+
+Static code and data dominate every pass. The linked images use most of the
+64K address space before any stack or heap is touched:
+
+| Pass | Text | Data | BSS | Static image | Dynamic worst | Peak | Static share of peak | Image share of 64K |
+|------|-----:|-----:|----:|-------------:|--------------:|-----:|---------------------:|-------------------:|
+| `pass0` | 44,356 | 5,590 | 0 | 49,946 | 11,205 | 61,151 | 81.7% | 76.2% |
+| `c0` | 44,802 | 3,073 | 0 | 47,875 | 11,913 | 59,788 | 80.1% | 73.1% |
+| `c1` | 38,782 | 18,516 | 0 | 57,298 | 2,909 | 60,207 | 95.2% | 87.4% |
+| `peep` | 34,262 | 15,029 | 0 | 49,291 | 7,812 | 57,103 | 86.3% | 75.2% |
+
+Across the four passes, static images are **204,410 of 238,249 bytes
+(85.8%)** of the aggregate worst-case footprint.
+
+`c1` is the extreme case: its 57,298-byte static image is 95.2% of its
+60,207-byte peak and occupies 87.4% of the 64K address space, leaving only
+about 8.2K for stack, heap, and gap. Its largest single item is the pattern
+table in `rules.o`:
+
+| `c1` object | Text | Data | BSS | Total |
+|-------------|-----:|-----:|----:|------:|
+| `lower.o` | 17,174 | 1,491 | 2 | 18,667 |
+| `rules.o` | 0 | 13,590 | 0 | 13,590 |
+| `rewrite.o` | 6,550 | 713 | 2 | 7,265 |
+| `parseast.o` | 4,473 | 899 | 465 | 5,837 |
+| `astio.o` | 2,756 | 91 | 322 | 3,169 |
+| `expr.o` | 2,259 | 6 | 8 | 2,273 |
+| `label.o` | 1,666 | 0 | 0 | 1,666 |
+| `match.o` | 1,262 | 18 | 0 | 1,280 |
+| `pass2.o` | 636 | 343 | 4 | 983 |
+| `ruleidx.o` | 0 | 446 | 0 | 446 |
+
+These are the `pass2` objects only; the linked `c1` image also contains code
+and data from `libccc`, `libc`, and `libu`.
+
+`rules.o` alone is 13,590 bytes of pure data—the largest single item in
+`c1`—and with `ruleidx.o` accounts for 14,036 bytes (24.5% of the 57,298-byte
+image). By contrast, `c1`'s worst-case dynamic working set is only 2,909
+bytes. For `c1`, shrinking the pattern tables and generated code is much more
+valuable than reducing stack/heap use.
+
+## Totals
+
+| Measure | Bytes |
+|---------|------:|
+| Sum of pass static images | 204,410 |
+| Sum of worst-case dynamic totals (`stack + heap`) | 33,839 |
+| Sum of worst-case peak footprints (`image + total`) | 238,249 |
+| Maximum single-pass peak footprint | 61,151 (`pass0` on `rewrite.c`) |
+| Tightest remaining gap | 4,042 (`pass0` on `rewrite.c`) |
+
+The passes execute separately, so the largest simultaneous footprint is
+61,151 bytes (`pass0` on `rewrite.c`); the 238,249-byte sum is the aggregate
+across all four pass images and their worst-case working sets.
+
+## Pass0 optimization result
+
+After the pass0 size pass on branch `smaller`:
+
+| Metric | Baseline | Optimized | Change |
+|--------|---------:|----------:|-------:|
+| pass0 static image | 49,946 | 44,979 | -4,967 (-9.9%) |
+| pass0 text | 44,356 | 39,220 | -5,136 |
+| pass0 data | 5,590 | 5,759 | +169 |
+| worst pass0 dynamic (`pass2/rewrite.c`) | 11,205 | 10,679 | -526 |
+| worst pass0 stack | 832 | 306 | -526 |
+| worst pass0 gap | 4,042 | 9,535 | +5,493 |
+| worst pass0 peak (image + dynamic) | 61,151 | 55,658 | -5,493 |
+
+The peak calculation uses the linked image size above plus the worst-case
+dynamic total. The other passes' baseline numbers are unchanged; only pass0
+was modified in this pass.

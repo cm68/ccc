@@ -5,6 +5,7 @@
  * walker above it lives in norm.c; srcget and tdinit are the whole
  * interface.
  */
+#include "sys.h"
 #include "cpp.h"
 #include "lexeme.h"
 #include "flt.h"
@@ -26,6 +27,12 @@ extern void lex_get(struct token *);
  * exactly like #define.
  */
 static struct token eqbuf[2];	/* CHAR + the lookahead, at most */
+static struct token etok;
+static char edef[32];
+static struct token sinktok;
+static struct token srctok;
+static struct token peek;
+static struct token capname;
 static unsigned char eqn, eqr;
 
 static long enum_expr(struct token *t);
@@ -95,11 +102,8 @@ enum_expr(struct token *t)
 }
 
 static void
-epull(struct token *out)
+epull(register struct token *out)
 {
-	struct token t;
-	struct token syn;
-	char def[48];
 	char *p;
 	long val;
 
@@ -110,60 +114,59 @@ epull(struct token *out)
 		return;
 	}
 
-	lex_get(&t);
-	while (t.type == ENUM) {
-		lex_get(&t);			/* consume 'enum' */
-		if (t.type == SYM)
-			lex_get(&t);		/* tag: documentation only */
+	lex_get(&etok);
+	while (etok.type == ENUM) {
+		lex_get(&etok);			/* consume 'enum' */
+		if (etok.type == SYM)
+			lex_get(&etok);		/* tag: documentation only */
 
-		if (t.type == BEGIN) {
+		if (etok.type == BEGIN) {
 			val = 0;
-			lex_get(&t);
-			while (t.type != END && t.type != E_O_F) {
-				if (t.type != SYM) {
+			lex_get(&etok);
+			while (etok.type != END && etok.type != E_O_F) {
+				if (etok.type != SYM) {
 					gripe(ER_C_EV);
-					lex_get(&t);
+					lex_get(&etok);
 					continue;
 				}
 				/* build "NAME=" while the name is live */
-				p = def;
+				p = edef;
 				{
-					char *n = t.v.name;
-					while (*n && p < def + 32)
+					char *n = etok.v.name;
+					while (*n)
 						*p++ = *n++;
 				}
 				*p++ = '=';
-				lex_get(&t);
-				if (t.type == ASSIGN) {
-					lex_get(&t);
-					val = enum_expr(&t);
+				lex_get(&etok);
+				if (etok.type == ASSIGN) {
+					lex_get(&etok);
+					val = enum_expr(&etok);
 				}
 				fmtlong(p, val);
-				addDefine(def);
+				addDefine(edef);
 				val++;
-				if (t.type == COMMA)
-					lex_get(&t);
+				if (etok.type == COMMA)
+					lex_get(&etok);
 			}
-			if (t.type == END)
-				lex_get(&t);	/* consume '}' */
+			if (etok.type == END)
+				lex_get(&etok);	/* consume '}' */
 			else
 				gripe(ER_C_EV);
 		}
 
-		/* t is now the token after the enum construct */
-		if (t.type == SEMI) {
+		/* etok is now the token after the enum construct */
+		if (etok.type == SEMI) {
 			/* bare "enum [tag] { ... };" - swallow entirely */
-			lex_get(&t);
+			lex_get(&etok);
 			continue;
 		}
 		/* type reference: replace with 'unsigned char' */
 		toksynth(out, UNSIGNED);
-		toksynth(&syn, CHAR);
-		tokcpy(&eqbuf[eqn++], &syn);
-		tokcpy(&eqbuf[eqn++], &t);
+		toksynth(&eqbuf[eqn++], CHAR);
+		tokcpy(&eqbuf[eqn++], &etok);
 		return;
 	}
-	tokcpy(out, &t);
+	tokcpy(out, &etok);
 }
 
 /*
@@ -232,10 +235,9 @@ sinkn(struct tokarray *sink, struct token *buf, int n)
 static void
 sinkt(struct tokarray *sink, unsigned char type)
 {
-	struct token t;
 
-	toksynth(&t, type);
-	sink1(sink, &t);
+	toksynth(&sinktok, type);
+	sink1(sink, &sinktok);
 }
 
 /*
@@ -254,7 +256,7 @@ tdpull(struct token *t)
 	}
 	for (;;) {
 		epull(t);
-		if (t->type != NEWLINE && t->type != LINENO)
+		if (!(token_props[t->type] & TF_LINE))
 			return;
 		pend_push(&tdq, t);
 	}
@@ -336,8 +338,6 @@ splitdecl(struct token *t, struct tokarray *pre, struct token *name,
 			 * fresh K&R type line.  What follows tells them
 			 * apart: a star or another name means type line.
 			 */
-			struct token peek;
-
 			tdpull(&peek);
 			if (peek.type == STAR || peek.type == TIMES ||
 			    peek.type == SYM) {
@@ -373,7 +373,7 @@ static void
 wrap(struct tdent *e, struct tokarray *pre, struct token *name,
     struct tokarray *post, struct tokarray *sink)
 {
-	int parens = pre->count && e->npost;
+	unsigned char parens = pre->count && e->npost;
 
 	sinkn(sink, e->pre, e->npre);
 	if (parens)
@@ -399,7 +399,6 @@ static struct token *
 keep(struct tokarray *a, unsigned char *n)
 {
 	struct token *p;
-	int i;
 
 	*n = a->count;
 	if (!a->count)
@@ -409,8 +408,7 @@ keep(struct tokarray *a, unsigned char *n)
 	tdkeepB += a->count * sizeof(struct token);
 	tdkeepN++;
 #endif
-	for (i = 0; i < a->count; i++)
-		tokcpy(&p[i], &a->buf[i]);
+	memcpy(p, a->buf, a->count * sizeof(struct token));
 	return p;
 }
 
@@ -477,7 +475,7 @@ expand(struct tdent *e, struct token *t, struct tokarray *sink)
 {
 	struct token name;
 	struct tokarray *pre, *post;
-	int have = 0;
+	unsigned char have = 0;
 
 	if (xdepth >= MAXDEPTH) {
 		error("typedefs nested too deep");
@@ -593,7 +591,7 @@ static void capture2(struct token *t);
 static int
 tdlongspec(struct tokarray *a)
 {
-	int i;
+	unsigned char i;
 
 	for (i = 0; i < a->count; i++)
 		if (a->buf[i].type == LONG)
@@ -613,7 +611,6 @@ static void
 capture2(struct token *t)
 {
 	struct tdent *e;
-	struct token name;
 
 	/*
 	 * specs: a struct/union head, keywords, or an earlier typedef.
@@ -621,7 +618,7 @@ capture2(struct token *t)
 	 * and leave the tag looking like a name.
 	 */
 	for (;;) {
-		if (t->type == STRUCT || t->type == UNION) {
+		if (token_props[t->type] & TF_AGG) {
 			tarr_push(&tdspec, t);
 			tdpull(t);
 			if (t->type != SYM) {
@@ -643,7 +640,7 @@ capture2(struct token *t)
 			}
 			continue;
 		}
-		if (is_type_kw(t->type)) {
+		if (token_props[t->type] & TF_TYPE) {
 			tarr_push(&tdspec, t);
 			tdpull(t);
 			continue;
@@ -660,14 +657,14 @@ capture2(struct token *t)
 
 	/* declarators: each one becomes an entry */
 	for (;;) {
-		splitdecl(t, &pres[0], &name, &posts[0]);
-		if (!name.type) {
+		splitdecl(t, &pres[0], &capname, &posts[0]);
+		if (!capname.type) {
 			error("typedef with no name");
 			return;
 		}
 		e = (struct tdent *)permalloc(sizeof(*e));
-		e->name = name.v.name;
-		if ((name.v.name == tdfloat || name.v.name == tddouble) &&
+		e->name = capname.v.name;
+		if ((capname.v.name == tdfloat || capname.v.name == tddouble) &&
 		    tdlongspec(&tdspec)) {
 			/*
 			 * "typedef long float;" is the switch.  The
@@ -678,10 +675,10 @@ capture2(struct token *t)
 			struct token *m =
 			    (struct token *)permalloc(sizeof(*m));
 
-			m->type = name.v.name == tdfloat ? FLOAT : DOUBLE;
+			m->type = capname.v.name == tdfloat ? FLOAT : DOUBLE;
 			m->v.numeric = 0;
-			m->lineno = name.lineno;
-			m->filename = name.filename;
+			m->lineno = capname.lineno;
+			m->filename = capname.filename;
 			e->spec = m;
 			e->nspec = 1;
 			flt_active = 1;
@@ -712,7 +709,6 @@ capture2(struct token *t)
 void
 srcget(struct token *out)
 {
-	struct token t;
 	struct tdent *e;
 
 	for (;;) {
@@ -760,28 +756,28 @@ srcget(struct token *out)
 			/* the body has drained; the declarators follow,
 			 * starting with the token already in hand */
 			tdfin = 0;
-			tokcpy(&t, &tdcur);
-			capture2(&t);
+			tokcpy(&srctok, &tdcur);
+			capture2(&srctok);
 			continue;
 		}
 		if (pend_has(&tdq)) {
 			pend_pop(&tdq, out);
 			return;
 		}
-		epull(&t);
-		if (t.type == E_O_F) {
-			tokcpy(out, &t);
+		epull(&srctok);
+		if (srctok.type == E_O_F) {
+			tokcpy(out, &srctok);
 			return;
 		}
 
-		if (t.type == TYPEDEF) {
-			capture(&t);
+		if (srctok.type == TYPEDEF) {
+			capture(&srctok);
 			continue;	/* nothing but the queue */
 		}
 
-		if (t.type == SYM && !aftertag &&
-		    (e = tdfind(t.v.name)) != 0) {
-			expand(e, &t, 0);
+		if (srctok.type == SYM && !aftertag &&
+		    (e = tdfind(srctok.v.name)) != 0) {
+			expand(e, &srctok, 0);
 			continue;
 		}
 
@@ -790,10 +786,10 @@ srcget(struct token *out)
 		 * Expr" must not have its tag expanded even though
 		 * Expr is also a typedef name.  Member access likewise.
 		 */
-		aftertag = (t.type == STRUCT || t.type == UNION ||
-		    t.type == DOT || t.type == ARROW);
+		aftertag = (srctok.type == STRUCT || srctok.type == UNION ||
+		    srctok.type == DOT || srctok.type == ARROW);
 
-		tokcpy(out, &t);
+		tokcpy(out, &srctok);
 		return;
 	}
 }
@@ -805,7 +801,7 @@ srcget(struct token *out)
 void
 tdinit(void)
 {
-	int i;
+	unsigned char i;
 
 	tdfloat = intern("float");
 	tddouble = intern("double");

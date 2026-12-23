@@ -203,7 +203,8 @@ extern long seekraw(int, unsigned, int);
 int
 internWrite(char *fname)
 {
-    int fd, i, id;
+    int fd, id;
+    unsigned char i;
     unsigned int off;
     unsigned char b[2];
     int n = nextid - 1;
@@ -254,6 +255,12 @@ internWrite(char *fname)
                 write(fd, e->name, strlen(e->name) + 1);
     close(fd);
     return 0;
+}
+
+int
+cstrlen(char *s)
+{
+    return (unsigned char)s[0] | ((unsigned char)s[1] << 8);
 }
 
 /*

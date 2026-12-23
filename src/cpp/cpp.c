@@ -23,7 +23,6 @@ extern void norm_run(void);
 
 /* Global state */
 char *curFile;
-int lineNo;
 char exitCode = 0;
 char noLineMarkers = 0;  /* -N flag: suppress LINENO/NEWLINE in .x */
 static char idFile[128]; /* the sidecar's name */
@@ -173,16 +172,23 @@ char lexFile[32];
 #else
 char lexFile[128];
 #endif
-#ifndef CPM
+#ifdef __GNUC__
 /*
- * The .i name.  Only -p and -E use it, and both of those hand over to
- * xdump, which cannot be reached on CP/M - there is no path to name it
- * by.  A hundred and twenty-eight bytes of bss for a filename nothing
- * reads is a hundred and twenty-eight bytes off the heap, and the heap
- * is what decides whether a source compiles on the 64K machine.
+ * The .i name.  Only the host's -p fork names it; on a target there is
+ * no xdump to hand it to.
  */
 char ppFile[128];
 #endif
+
+static void
+badopt(char *a)
+{
+    char buf[64];
+
+    fmtstr(buf, "Unknown option: %s\n", a);
+    errout(buf);
+    usage();
+}
 
 int
 main(int argc, char **argv)
@@ -192,9 +198,8 @@ main(int argc, char **argv)
     register char *a;
     char **ap;
     int n;
-    int i;
-    int ppOnly = 0;
-    int ppOutput = 0;
+    unsigned char ppOnly = 0;
+    unsigned char ppOutput = 0;
 
     /*
      * The target's name, predefined the way zc3 predefines it.  The
@@ -211,42 +216,61 @@ main(int argc, char **argv)
     n = argc - 1;
     while (n--) {
         a = *ap++;
-        if (strcmp(a, "-o") == 0 || strcmp(a, "-O") == 0) {
-            if (n == 0) usage();
-            n--;
-            outbase = *ap++;
-        } else if (a[0] == '-' && a[1] == 'I') {
+        if (a[0] != '-') {
+            source = a;
+            continue;
+        }
+        switch (a[1]) {
+        case 'I':
             /* Add to include path */
             if (numIncludes < MAX_INCLUDES)
                 includePaths[numIncludes++] = a + 2;
-        } else if (a[0] == '-' && a[1] == 'i') {
+            continue;
+        case 'i':
             /* System include path */
             sysIncPath = a + 2;
-        } else if (a[0] == '-' && a[1] == 'D') {
+            continue;
+        case 'D':
             /* Define macro */
             addDefine(a + 2);
-        } else if (strcmp(a, "-E") == 0) {
+            continue;
+        }
+        if (a[1] == 0 || a[2]) {
+            badopt(a);
+            continue;
+        }
+        switch (a[1]) {
+        case 'o':
+        case 'O':
+            if (n == 0) usage();
+            n--;
+            outbase = *ap++;
+            break;
+        case 'E':
             ppOnly = 1;
-        } else if (strcmp(a, "-p") == 0 || strcmp(a, "-P") == 0) {
+            break;
+        case 'p':
+        case 'P':
             ppOutput = 1;
-        } else if (strcmp(a, "-N") == 0) {
+            break;
+        case 'N':
             noLineMarkers = 1;
-        } else if (strcmp(a, "-h") == 0 || strcmp(a, "-H") == 0) {
+            break;
+        case 'h':
+        case 'H':
             usage();
-        } else if (strcmp(a, "-v") == 0 || strcmp(a, "-V") == 0) {
+            break;
+        case 'v':
+        case 'V':
             if (n == 0) usage();
             n--;
 #ifdef DEBUG
             verbose = strtol(*ap, 0, 0);
 #endif
             ap++;
-        } else if (a[0] == '-') {
-            char buf[64];
-            fmtstr(buf, "Unknown option: %s\n", a);
-            errout(buf);
-            usage();
-        } else {
-            source = a;
+            break;
+        default:
+            badopt(a);
         }
     }
 
@@ -259,13 +283,16 @@ main(int argc, char **argv)
     if (!outbase) {
         char *dot;
         outbase = permdup(source);
-        dot = strrchr(outbase, '.');
+        dot = 0;
+        for (a = outbase; *a; a++)
+            if (*a == '.')
+                dot = a;
         if (dot) *dot = '\0';
     }
 
     /* Create output file names */
     fmtstr(lexFile, "%s.x", outbase);
-#ifndef CPM
+#ifdef __GNUC__
     fmtstr(ppFile, "%s.tok", outbase);
 #endif
     fmtstr(idFile, "%s.nam", outbase);
@@ -273,6 +300,7 @@ main(int argc, char **argv)
 #ifdef DEBUG
 #ifdef __GNUC__
     if (verbose) {
+        int i;
         int j = 0;
 
         for (i = 0; i < 32; i++) {

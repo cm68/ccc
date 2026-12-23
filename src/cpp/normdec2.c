@@ -21,8 +21,7 @@ void outat(unsigned char, struct token *);
 void outarr(struct tokarray *);
 void outlab(char, int, char);
 void outgoto(char, int, char);
-int cfoldable(unsigned char);
-int atoperand(unsigned char);
+unsigned char atoperand(unsigned char);
 extern int cfprio(unsigned char);
 
 /* normdecl.c: the declaration/aggregate helpers and their tables */
@@ -53,10 +52,19 @@ extern unsigned char arr_nbrk, arr_bad;
 extern unsigned char spec_isagg, spec_flt;
 extern unsigned char mfeed, msawtag, mkind;
 extern char *mtag;
-extern char mtop;
 extern unsigned char fp_in, fp_flt, fp_star, fp_arr;
 extern char *fp_name;
 extern char *ks_name, *ks_tag;
+static struct token dcur;
+static struct token atok;
+
+static void
+ksclear(void)
+{
+	ks_base = 0;
+	ks_isagg = 0;
+	ks_flt = 0;
+}
 int specs_static(void);
 void emit_decl(void);
 void emit_assigns(void);
@@ -76,13 +84,16 @@ void fp_tok(struct token *t);
 void
 kscan(struct token *t)
 {
-	if (t->type == NEWLINE || t->type == LINENO)
+	register unsigned char ct;
+
+	ct = t->type;
+	if ((token_props[ct] & TF_LINE))
 		return;
 	if (fp_in)
 		fp_tok(t);
 	if (ks_awtag) {
 		ks_awtag = 0;
-		if (t->type == SYM) {
+		if (ct == SYM) {
 			ks_tag = t->v.name;
 			ks_base = stfind(ks_tag);
 			ks_isagg = 1;
@@ -104,55 +115,48 @@ kscan(struct token *t)
 		 */
 		ks_tag = 0;
 	}
-	if (t->type == STRUCT || t->type == UNION) {
+	if (token_props[ct] & TF_AGG) {
 		ks_awtag = 1;
-		ks_kind = (t->type == UNION) ? 2 : 1;
-		ks_base = 0;
-		ks_isagg = 0;
-		ks_flt = 0;
+		ks_kind = (ct == UNION) ? 2 : 1;
+		ksclear();
 		if (ks_st == KS_INIT)
 			return;
 		ks_st = KS_SPECS;
 		return;
 	}
-	if (t->type == ENUM) {
+	if (ct == ENUM) {
 		ks_kind = 0;
-		ks_base = 0;
-		ks_isagg = 0;
-		ks_flt = 0;
+		ksclear();
 		ks_bad = 1;
 		return;
 	}
 	switch (ks_st) {
 	case KS_SPECS:
-		if (t->type == FLOAT || t->type == DOUBLE) {
+		switch (ct) {
+		case FLOAT:
+		case DOUBLE:
 			ks_flt = 1;
 			ks_base = 4;
 			return;
-		}
-		if (szkw(t->type)) {
-			ks_base = kwsz(t->type, ks_base);
-			return;
-		}
-		if (t->type == STAR) {
+		case STAR:
 			ks_stars++;
 			ks_st = KS_DECL;
 			return;
-		}
-		if (t->type == SYM) {
+		case SYM:
 			ks_name = t->v.name;
 			ks_st = KS_DECL;
 			return;
-		}
-		if (t->type == SEMI) {
-			ks_base = 0;
-			ks_flt = 0;
-			ks_isagg = 0;
+		case SEMI:
+			ksclear();
 			ks_bad = 0;
+			return;
+		default:
+			if (szkw(ct))
+				ks_base = kwsz(ct, ks_base);
+			return;
 		}
-		return;
 	case KS_DECL:
-		switch (t->type) {
+		switch (ct) {
 		case STAR:	if (!ks_pd && !ks_name) ks_stars++;
 				break;
 		case SYM:	if (!ks_pd && !ks_name)
@@ -199,10 +203,8 @@ kscan(struct token *t)
 					ks_stars = 0;
 					ks_cnt = 0;
 					ks_nbrk = 0;
-					ks_base = 0;
 					ks_bad = 0;
-					ks_isagg = 0;
-					ks_flt = 0;
+					ksclear();
 				}
 				break;
 		case LBRACK:	if (!ks_pd) ks_st = KS_BRK; break;
@@ -213,19 +215,17 @@ kscan(struct token *t)
 				break;
 		case COMMA:	if (!ks_pd) ksdone(); break;
 		case SEMI:	ksdone();
-				ks_base = 0;
-				ks_flt = 0;
-				ks_isagg = 0;
+				ksclear();
 				ks_st = KS_SPECS;
 				break;
 		}
 		return;
 	case KS_BRK:
-		if (t->type == NUMBER || t->type == INUMBER)
+		if (token_props[ct] & TF_NUM)
 			ks_cnt = ks_cnt ? ks_cnt *
 			    (unsigned short)t->v.numeric
 			    : (unsigned short)t->v.numeric;
-		else if (t->type == RBRACK) {
+		else if (ct == RBRACK) {
 			if (!ks_cnt)
 				ks_bad = 1;
 			ks_nbrk++;
@@ -234,7 +234,7 @@ kscan(struct token *t)
 			ks_bad = 1;
 		return;
 	case KS_INIT:
-		switch (t->type) {
+		switch (ct) {
 		case BEGIN:
 		case LPAR:
 		case LBRACK:	ks_id++; break;
@@ -243,9 +243,7 @@ kscan(struct token *t)
 		case RBRACK:	if (ks_id) ks_id--; break;
 		case COMMA:	if (!ks_id) ks_st = KS_DECL; break;
 		case SEMI:	if (!ks_id) {
-					ks_base = 0;
-					ks_flt = 0;
-					ks_isagg = 0;
+					ksclear();
 					ks_st = KS_SPECS;
 				}
 				break;
@@ -256,12 +254,12 @@ kscan(struct token *t)
 
 void sizedecl(void);
 
-void
-finish_decl(void)
+static void
+emit_names(void)
 {
 	sizedecl();
 	if (name_cnt > 0) {
-		int keep = specs_static();
+		unsigned char keep = specs_static();
 
 		emit_decl();
 		if (keep)
@@ -269,6 +267,12 @@ finish_decl(void)
 		else
 			emit_assigns();
 	}
+}
+
+void
+finish_decl(void)
+{
+	emit_names();
 	tarr_reset(&spec_a);
 	name_cnt = 0;
 	cur_stars = 0;
@@ -283,26 +287,25 @@ finish_decl(void)
 void
 aggrpass(void)
 {
-	struct token t;
-	int d = 1;
+	unsigned char d = 1;
 
 	for (;;) {
-		pull(&t);
-		if (t.type == E_O_F)
+		pull(&atok);
+		if (atok.type == E_O_F)
 			return;
-		if (t.type == BEGIN)
+		if (atok.type == BEGIN)
 			d++;
-		else if (t.type == END && --d == 0) {
+		else if (atok.type == END && --d == 0) {
 			if (mfeed) {
-				mtok(&t);
+				mtok(&atok);
 				mfeed = 0;
 			}
-			out(&t);
+			out(&atok);
 			return;
 		}
 		if (mfeed)
-			mtok(&t);
-		out(&t);
+			mtok(&atok);
+		out(&atok);
 	}
 }
 
@@ -315,7 +318,7 @@ aggprime(void)
 {
 	char *tag = 0;
 	unsigned char isu = 0;
-	int i;
+	unsigned char i;
 
 	for (i = 0; i < spec_a.count; i++) {
 		unsigned char c = spec_a.buf[i].type;
@@ -324,7 +327,7 @@ aggprime(void)
 			return;
 		if (c == UNION)
 			isu = 1;
-		if ((c == STRUCT || c == UNION) &&
+		if ((token_props[c] & TF_AGG) &&
 		    i + 1 < spec_a.count &&
 		    spec_a.buf[i+1].type == SYM)
 			tag = spec_a.buf[i+1].v.name;
@@ -354,7 +357,7 @@ int decl2(struct token *t);
 int
 decl(struct token *t)
 {
-	int r;
+	unsigned char r;
 
 	flt_decl_guard = 1;
 	r = decl2(t);
@@ -365,33 +368,34 @@ decl(struct token *t)
 int
 decl2(struct token *t)
 {
-	struct token cur;
-	int st = D_DECL;
-	int xtag;		/* struct/union/enum: next SYM is the tag */
-	int pdepth = 0;		/* paren depth in initializers */
-	int idepth = 0;		/* brace depth in an array initializer */
-	int arrd = 0;		/* bracket depth in an array declarator */
-	int i;
+	register unsigned char st = D_DECL;
+	register unsigned char ct;
+	unsigned char xtag;	/* struct/union/enum: next SYM is the tag */
+	unsigned char pdepth = 0;	/* paren depth in initializers */
+	unsigned char idepth = 0;	/* brace depth in an array initializer */
+	unsigned char arrd = 0;	/* bracket depth in an array declarator */
+	unsigned char i;
 
 	tarr_reset(&spec_a);
 	name_cnt = 0;
 	assign_cnt = 0;
 	cur_stars = 0;
-	xtag = (t->type == STRUCT || t->type == UNION || t->type == ENUM);
+	xtag = (token_props[t->type] & TF_AGG) || t->type == ENUM;
 	tarr_push(&spec_a, t);
 
 	for (;;) {
-		pull(&cur);
-		if (cur.type == E_O_F) {
+		pull(&dcur);
+		ct = dcur.type;
+		if (ct == E_O_F) {
 			outarr(&spec_a);
 			tarr_reset(&spec_a);
 			return 1;
 		}
 
-		if (cur.type == BEGIN) {
+		if (ct == BEGIN) {
 			if (st == D_AINIT) {
 				idepth++;
-				out(&cur);
+				out(&dcur);
 				continue;
 			}
 			if (st == D_DECL || st == D_NAME) {
@@ -401,8 +405,8 @@ decl2(struct token *t)
 				 * the body verbatim.
 				 */
 				register struct token *tp = spec_a.buf;
-				int n = spec_a.count;
-				int isagg = 0;
+				unsigned char n = spec_a.count;
+				unsigned char isagg = 0;
 
 				while (n--) {
 					if (tp->type == STRUCT ||
@@ -416,7 +420,7 @@ decl2(struct token *t)
 				if (isagg)
 					aggprime();
 				outarr(&spec_a);
-				out(&cur);
+				out(&dcur);
 				tarr_reset(&spec_a);
 				name_cnt = 0;
 				cur_stars = 0;
@@ -426,39 +430,39 @@ decl2(struct token *t)
 			}
 			/* D_INIT and the rest: straight out (mirrors the
 			 * old intercept; a brace here is broken input) */
-			out(&cur);
+			out(&dcur);
 			continue;
 		}
-		if (cur.type == END) {
+		if (ct == END) {
 			if (st == D_AINIT) {
 				idepth--;
-				out(&cur);
+				out(&dcur);
 				continue;
 			}
-			out(&cur);
+			out(&dcur);
 			continue;
 		}
 
 		switch (st) {
 		case D_DECL:
-			if (is_type_tok(&cur)) {
-				xtag = (cur.type == STRUCT ||
-				    cur.type == UNION || cur.type == ENUM);
-				tarr_push(&spec_a, &cur);
+			if (is_type_tok(&dcur)) {
+				xtag = (ct == STRUCT ||
+				    ct == UNION || ct == ENUM);
+				tarr_push(&spec_a, &dcur);
 				continue;
 			}
-			if (cur.type == STAR) {
+			if (ct == STAR) {
 				cur_stars++;
 				xtag = 0;
 				continue;
 			}
-			if (cur.type == SYM) {
+			if (ct == SYM) {
 				if (xtag) {
-					tarr_push(&spec_a, &cur);
+					tarr_push(&spec_a, &dcur);
 					xtag = 0;
 					continue;
 				}
-				save_name(cur.v.name);
+				save_name(dcur.v.name);
 				st = D_NAME;
 				continue;
 			}
@@ -466,34 +470,34 @@ decl2(struct token *t)
 			outarr(&spec_a);
 			for (i = 0; i < cur_stars; i++)
 				outt(STAR);
-			out(&cur);
+			out(&dcur);
 			tarr_reset(&spec_a);
 			cur_stars = 0;
 			return 0;
 
 		case D_NAME:
-			if (cur.type == ASSIGN) {
+			if (ct == ASSIGN) {
 				st = D_INIT;
 				pdepth = 0;
 				idepth = 0;
 				tarr_reset(&dini_a);
 				continue;
 			}
-			if (cur.type == COMMA) {
+			if (ct == COMMA) {
 				st = D_DECL;
 				continue;
 			}
-			if (cur.type == SEMI) {
+			if (ct == SEMI) {
 				/* the declaration's own ; comes from
 				 * emit_decl; the source's is dropped */
 				finish_decl();
 				return 1;
 			}
-			if (cur.type == STAR) {
-				out(&cur);
+			if (ct == STAR) {
+				out(&dcur);
 				continue;
 			}
-			if (cur.type == LPAR || cur.type == LBRACK) {
+			if (ct == LPAR || ct == LBRACK) {
 				/*
 				 * Function or array declarator: emit
 				 * type, stars, name, opener; a function's
@@ -501,10 +505,9 @@ decl2(struct token *t)
 				 * array's dimension is streamed and the
 				 * declaration continues after it.
 				 */
-				struct token tmp;
 				struct dname *np = &names[name_cnt - 1];
 				struct token *ref = spec_a.count > 0 ?
-				    &spec_a.buf[0] : &cur;
+				    &spec_a.buf[0] : &dcur;
 
 				/*
 				 * The declarators before this one are a
@@ -543,29 +546,17 @@ decl2(struct token *t)
 				 * alone.
 				 */
 				name_cnt--;
-				if (cur.type == LPAR && name_cnt > 0) {
-					int keep;
-
-					sizedecl();
-					keep = specs_static();
-					emit_decl();
-					if (keep)
-						drop_assigns();
-					else
-						emit_assigns();
+				if (ct == LPAR && name_cnt > 0) {
+					emit_names();
 					name_cnt = 0;
 				}
 
 				outarr(&spec_a);
 				for (i = np->star_count; i > 0; i--)
 					outat(STAR, ref);
-				tmp.type = SYM;
-				tmp.v.name = np->name;
-				tmp.lineno = ref->lineno;
-				tmp.filename = ref->filename;
-				out(&tmp);
-				out(&cur);
-				if (cur.type == LPAR) {
+				outsym(np->name, ref);
+				out(&dcur);
+				if (ct == LPAR) {
 					tarr_reset(&spec_a);
 					return 0;
 				}
@@ -577,26 +568,26 @@ decl2(struct token *t)
 				continue;
 			}
 			finish_decl();
-			out(&cur);
+			out(&dcur);
 			return 0;
 
 		case D_ARR:
-			out(&cur);
-			arrtok(&cur);
-			if (cur.type == LBRACK)
+			out(&dcur);
+			arrtok(&dcur);
+			if (ct == LBRACK)
 				arrd++;
-			else if (cur.type == RBRACK && --arrd == 0)
+			else if (ct == RBRACK && --arrd == 0)
 				st = D_ARRE;
 			continue;
 
 		case D_ARRE:
-			if (cur.type == LBRACK) {
-				out(&cur);
+			if (ct == LBRACK) {
+				out(&dcur);
 				arrd = 1;
 				st = D_ARR;
 				continue;
 			}
-			if (cur.type == ASSIGN) {
+			if (ct == ASSIGN) {
 				/*
 				 * An array initializer stays inline: an
 				 * aggregate cannot become an assignment,
@@ -604,13 +595,13 @@ decl2(struct token *t)
 				 * inline anyway.
 				 */
 				arrdone();
-				out(&cur);
+				out(&dcur);
 				pdepth = 0;
 				idepth = 0;
 				st = D_AINIT;
 				continue;
 			}
-			if (cur.type == COMMA) {
+			if (ct == COMMA) {
 				/* close this declaration, keep the type:
 				 * char buf[12], *p  ->  two declarations */
 				arrdone();
@@ -618,7 +609,7 @@ decl2(struct token *t)
 				st = D_DECL;
 				continue;
 			}
-			if (cur.type == SEMI) {
+			if (ct == SEMI) {
 				arrdone();
 				outt(SEMI);
 				finish_decl();
@@ -626,45 +617,45 @@ decl2(struct token *t)
 			}
 			/* not a shape this splits: flush and step aside */
 			arr_name = 0;
-			out(&cur);
+			out(&dcur);
 			tarr_reset(&spec_a);
 			name_cnt = 0;
 			return 0;
 
 		case D_AINIT:
-			if (cur.type == LPAR)
+			if (ct == LPAR)
 				pdepth++;
-			else if (cur.type == RPAR)
+			else if (ct == RPAR)
 				pdepth--;
-			if (cur.type == COMMA && idepth == 0 && pdepth == 0) {
+			if (ct == COMMA && idepth == 0 && pdepth == 0) {
 				outt(SEMI);
 				st = D_DECL;
 				continue;
 			}
-			if (cur.type == SEMI && idepth == 0 && pdepth == 0) {
+			if (ct == SEMI && idepth == 0 && pdepth == 0) {
 				outt(SEMI);
 				finish_decl();
 				return 1;
 			}
-			out(&cur);
+			out(&dcur);
 			continue;
 
 		case D_INIT:
-			if (cur.type == LPAR)
+			if (ct == LPAR)
 				pdepth++;
-			else if (cur.type == RPAR)
+			else if (ct == RPAR)
 				pdepth--;
-			if (cur.type == COMMA && pdepth == 0 && idepth == 0) {
+			if (ct == COMMA && pdepth == 0 && idepth == 0) {
 				save_init(names[name_cnt - 1].name);
 				st = D_DECL;
 				continue;
 			}
-			if (cur.type == SEMI && pdepth == 0 && idepth == 0) {
+			if (ct == SEMI && pdepth == 0 && idepth == 0) {
 				save_init(names[name_cnt - 1].name);
 				finish_decl();
 				return 1;
 			}
-			tarr_push(&dini_a, &cur);
+			tarr_push(&dini_a, &dcur);
 			continue;
 		}
 	}

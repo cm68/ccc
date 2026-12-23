@@ -16,19 +16,36 @@
 
 char *macbuffer;
 struct macro *macros;
+static char *macparms[MAXPARMS];
+static char mbuf[MAXSYMLEN];
 
 /* C identifier character classes - used by macexpand to scan ident tokens
  * inside macro replacement text without dragging in ctype.h. */
-int
+unsigned char
 is_id_start(unsigned char c)
 {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+    unsigned char d = c | 0x20;
+
+    if (d >= 'a' && d <= 'z')
+        return 1;
+    return c == '_';
 }
 
-int
+unsigned char
 is_id_cont(unsigned char c)
 {
-    return is_id_start(c) || (c >= '0' && c <= '9');
+    if (is_id_start(c))
+        return 1;
+    return c >= '0' && c <= '9';
+}
+
+static unsigned char
+eqlen(char *a, char *b, unsigned char n)
+{
+    while (n--)
+        if (*a++ != *b++)
+            return 0;
+    return 1;
 }
 
 /*
@@ -148,7 +165,7 @@ static char ndifull;
  * length let 45.8% through, a byte sum 36.1%, this 8.1%.
  */
 static unsigned short
-ndhash(char *s, unsigned char *lenp)
+ndhash(register char *s, unsigned char *lenp)
 {
     unsigned short a = 0;
     unsigned char l = 0;
@@ -183,7 +200,7 @@ ndeffind(char *name)
         while ((p = ndidx[i]) != 0) {
             h = *p;
             if (!(h & 0x80) && (h & 0x1f) == nl &&
-                memcmp((char *)p + 1 + NDLEN((h >> 5) & 3), name, nl) == 0)
+                eqlen((char *)p + 1 + NDLEN((h >> 5) & 3), name, nl))
                 return p;
             i = (i + 1) & (NDIDX - 1);
         }
@@ -196,7 +213,7 @@ ndeffind(char *name)
             len = h & 0x1f;
             hlen = 1 + NDLEN((h >> 5) & 3);
             if (!(h & 0x80) && len == nl &&
-                memcmp((char *)p + hlen, name, len) == 0)
+                eqlen((char *)p + hlen, name, len))
                 return p;
             p += hlen + len;
         }
@@ -213,9 +230,10 @@ ndeffind(char *name)
  * which the original spelling of a big hex constant does not).
  */
 char
-numval(char *s, long *out)
+numval(register char *s, unsigned int *out, unsigned char *wp)
 {
-    long v = 0;
+    unsigned int v = 0;
+    unsigned int w;
     char neg = 0;
     unsigned char c;
 
@@ -232,13 +250,14 @@ numval(char *s, long *out)
         while ((c = *s++)) {
             if (c >= '0' && c <= '9')
                 c -= '0';
-            else if (c >= 'a' && c <= 'f')
-                c -= 'a' - 10;
-            else if (c >= 'A' && c <= 'F')
-                c -= 'A' - 10;
-            else
-                return 0;
-            if (v > 4095L)
+            else {
+                c |= 0x20;
+                if (c >= 'a' && c <= 'f')
+                    c -= 'a' - 10;
+                else
+                    return 0;
+            }
+            if (v > 4095)
                 return 0;
             v = (v << 4) | c;
         }
@@ -256,7 +275,7 @@ numval(char *s, long *out)
         while ((c = *s++)) {
             if (c < '0' || c > '7')
                 return 0;
-            if (v > 8191L)
+            if (v > 8191)
                 return 0;
             v = (v << 3) | (c - '0');
         }
@@ -264,14 +283,23 @@ numval(char *s, long *out)
         while ((c = *s++)) {
             if (c < '0' || c > '9')
                 return 0;
-            if (v > 6553L)
+            if (v > 6553)
                 return 0;
-            v = v * 10 + (c - '0');
+            w = v * 10 + (c - '0');
+            if (w < v)
+                return 0;
+            v = w;
         }
     }
-    if (v > 65535L || (neg && v > 32768L))
+    if (neg && v > 32768)
         return 0;
-    *out = neg ? -v : v;
+    if (neg) {
+        *out = (unsigned int)(0 - v);
+        *wp = v > 128 ? 2 : 0;
+    } else {
+        *out = v;
+        *wp = v < 128 ? 0 : 1;
+    }
     return 1;
 }
 
@@ -288,15 +316,11 @@ ndefval(char *name, long *out)
 }
 
 void
-ndefadd(char *name, long lval)
+ndefadd(char *name, unsigned int val, unsigned char w)
 {
     register unsigned char *p = ndeffind(name);
-    int val = (int)lval;
-    unsigned char w;
     unsigned char len;
     unsigned char hlen;
-
-    w = lval >= -128 && lval < 128 ? 0 : lval > 0 ? 1 : 2;
 
     if (p) {
         unsigned char ow = (*p >> 5) & 3;
@@ -419,37 +443,39 @@ addDefine(char *s)
     struct macro *m;
     char *eq;
     unsigned char namelen;
-    char nbuf[MAXSYMLEN];
     char *text;
-    long v;
+    unsigned int v;
+    unsigned char w;
 
     if (!*s) {
         return;
     }
 
     /* Find '=' to separate name from value */
-    eq = strchr(s, '=');
+    eq = s;
+    while (*eq && *eq != '=')
+        eq++;
 
-    if (eq) {
+    if (*eq) {
         namelen = eq - s;
         if (namelen > MAXSYMLEN - 1)
             namelen = MAXSYMLEN - 1;
-        memcpy(nbuf, s, namelen);
-        nbuf[namelen] = '\0';
+        memcpy(mbuf, s, namelen);
+        mbuf[namelen] = '\0';
         text = eq + 1;
     } else {
-        strncpy(nbuf, s, MAXSYMLEN - 1);
-        nbuf[MAXSYMLEN - 1] = '\0';
+        strncpy(mbuf, s, MAXSYMLEN - 1);
+        mbuf[MAXSYMLEN - 1] = '\0';
         text = "1";  /* default (like -DDEBUG) */
     }
 
-    if (numval(text, &v)) {
-        ndefadd(nbuf, v);
+    if (numval(text, &v, &w)) {
+        ndefadd(mbuf, v, w);
         return;
     }
 
     m = (struct macro *)permalloc(sizeof(*m));
-    m->name = permdup(nbuf);
+    m->name = permdup(mbuf);
     m->mactext = permdup(text);
     m->parmcount = 0;
     m->parms = 0;
@@ -579,17 +605,16 @@ macdefine(char *s)
 {
     unsigned char i;
     struct macro *m;
-    char *parms[MAXPARMS];
     unsigned char parmcount = 0;
     char fnlike = 0;
-    char nbuf[MAXSYMLEN];
-    long v;
+    unsigned int v;
+    unsigned char w;
 
     macbuf_init();
     /* s is the shared symbol buffer and the parameter scan below
      * refills it - take the name before anything advances */
-    strncpy(nbuf, s, MAXSYMLEN - 1);
-    nbuf[MAXSYMLEN - 1] = 0;
+    strncpy(mbuf, s, MAXSYMLEN - 1);
+    mbuf[MAXSYMLEN - 1] = 0;
 
     /*
      * Check for function-like macro: '(' must be IMMEDIATELY after name
@@ -603,7 +628,7 @@ macdefine(char *s)
             skipws1();
             if (issym()) {
                 advance();
-                parms[parmcount++] = permdup(s);
+                macparms[parmcount++] = permdup(s);
                 skipws1();
                 if (curchar == ',') {
                     advance();
@@ -680,27 +705,27 @@ macdefine(char *s)
     advance();  /* eat the newline */
 
     /* an object-like macro whose body is a bare number is an ndef */
-    if (!fnlike && numval(macbuffer, &v)) {
-        ndefadd(nbuf, v);
+    if (!fnlike && numval(macbuffer, &v, &w)) {
+        ndefadd(mbuf, v, w);
         return;
     }
 
     m = (struct macro *)permalloc(sizeof(*m));
-    m->name = permdup(nbuf);
+    m->name = permdup(mbuf);
     m->parmcount = parmcount;
     m->parms = NULL;  /* NULL means object-like macro */
     if (fnlike) {
         if (parmcount) {
             m->parms = (char **)permalloc(sizeof(char *) * parmcount);
             for (i = 0; i < parmcount; i++) {
-                m->parms[i] = parms[i];
+                m->parms[i] = macparms[i];
             }
         } else {
             /* Function-like macro with 0 params: use sentinel */
             m->parms = (char **)1;  /* Non-NULL to indicate function-like */
         }
     }
-    ndefundef(nbuf);	/* a text body shadows an old numeric one */
+    ndefundef(mbuf);	/* a text body shadows an old numeric one */
     m->mactext = permdup(macbuffer);
     m->next = macros;
     macros = m;
@@ -769,13 +794,12 @@ macdefine(char *s)
  *   - Advances curchar/nextchar to start of expansion
  */
 char
-macexpand(char *s)	/* the symbol we are looking up as a macro */
+macexpand(register char *s)	/* the symbol we are looking up as a macro */
 {
     struct macro *m;
     unsigned char plevel;
     char *d;
     unsigned char args;
-    char *parms[MAXPARMS];
     unsigned char c;
     char *n;
     unsigned char i;
@@ -852,7 +876,7 @@ macexpand(char *s)	/* the symbol we are looking up as a macro */
                 /* Only count argument if we have content, OR if we already
                  * have args (to handle trailing comma case like FOO(a,)) */
                 if (d > macbuffer + 1 || args > 0) {
-                    parms[args++] = strdup(macbuffer);
+                    macparms[args++] = strdup(macbuffer);
                 }
                 if (curchar == ')') {
                     break;
@@ -875,7 +899,7 @@ macexpand(char *s)	/* the symbol we are looking up as a macro */
     if (args != m->parmcount) {
         gripe(ER_C_MA);
         for (i = 0; i < args; i++)
-            free(parms[i]);
+            free(macparms[i]);
         return 0;
     }
 
@@ -935,7 +959,7 @@ macexpand(char *s)	/* the symbol we are looking up as a macro */
             for (i = 0; i < args; i++) {
                 if (m->parms[i][0] == strbuf[0] &&
                     strcmp(m->parms[i], strbuf) == 0) {
-                    n = parms[i];
+                    n = macparms[i];
                     break;
                 }
             }
@@ -975,7 +999,7 @@ macexpand(char *s)	/* the symbol we are looking up as a macro */
     insertmacro(m->name, macbuffer);
 
     for (i = 0; i < args; i++)
-        free(parms[i]);
+        free(macparms[i]);
 
     return 1;
 }

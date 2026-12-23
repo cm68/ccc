@@ -124,14 +124,14 @@ extern void toksynthnam(struct token *out, unsigned char type, char *name);
 
 /* String interning - canonical pointer for SYM/LABEL names. */
 extern char *intern(char *s);
+extern int cstrlen(char *s);
 
 /* Bump arena for never-freed objects (macros, typedefs, interns). */
 extern char *permalloc(unsigned int n);
 extern char *permdup(char *s);
 
 /* Shared filter utilities */
-extern int is_type_kw(unsigned char type);
-extern int is_type_tok(struct token *t);
+extern unsigned char is_type_tok(struct token *t);
 
 /* how much the token buffers grow by when they fill - see pend_grow */
 #define GROWSTEP 16
@@ -150,13 +150,13 @@ struct tokarray {
 };
 extern void pend_init(struct pendbuf *p, int initial);
 extern void pend_push(struct pendbuf *p, struct token *t);
-extern int pend_has(struct pendbuf *p);
+extern unsigned char pend_has(struct pendbuf *p);
 extern void pend_pop(struct pendbuf *p, struct token *out);
 extern void pend_tok(struct pendbuf *p, unsigned char type);
 extern void pend_buf(struct pendbuf *p, struct token *buf, int len);
 extern void pend_setup(struct pendbuf *p, int initial);
 extern void tarr_setup(struct tokarray *a, int initial);
-extern int tag_pending(struct tokarray *a);
+extern unsigned char tag_pending(struct tokarray *a);
 
 /* Dynamic token array functions */
 extern void tarr_init(struct tokarray *a, int initial);
@@ -219,7 +219,6 @@ struct cond {
 /* Global state */
 extern char lexFd;          /* .x output file descriptor */
 extern char *curFile;       /* current source file */
-extern int lineNo;          /* current line number (for errors) */
 extern char noLineMarkers;  /* -N flag: suppress LINENO/NEWLINE */
 
 /*
@@ -264,7 +263,6 @@ extern void gettoken();
 extern void skipws();
 extern void skipws1();
 extern void skipallws();
-extern char match(token_t t);
 extern char issym();
 
 /* kw.c */
@@ -280,11 +278,6 @@ extern void addDefine(char *s);
 /* emit.c - output functions */
 extern void emitFileStart(char *file);
 extern void emitToken(unsigned char tok);
-extern void emitSym(char *name);
-extern void emitNumber(long val);
-extern void emitLNumber(long val);
-extern void emitString(char *str, int len);
-extern void emitLabel(char *name);
 extern void emitLine(int line, char *file);
 extern void emitStructTok(struct token *t);
 extern void emitflstr(void);
@@ -303,6 +296,8 @@ extern unsigned long readcppconst(void);
 extern char cpppseudofunc(void);
 
 /* macro.c additional exports */
+extern unsigned char is_id_start(unsigned char c);
+extern unsigned char is_id_cont(unsigned char c);
 extern struct macro *maclookup(char *name);
 extern char macexpand(char *name);
 extern char mdefined(char *name);	/* either store: macro or ndef */
@@ -326,10 +321,10 @@ void stadd(char *tag, unsigned short size);
 void vadd(char *name, unsigned short total, unsigned short elem,
     unsigned short deref);
 void vflt(char *name);
-int vfltfind(char *name);
+unsigned char vfltfind(char *name);
 void vpop(void);
 unsigned short kwsz(unsigned char c, unsigned short base);
-int szkw(unsigned char c);
+unsigned char szkw(unsigned char c);
 extern unsigned char scopedep;
 extern unsigned char cflimit;
 extern unsigned char incf;
@@ -338,9 +333,10 @@ void knr(struct token *t);
 void kout(struct token *t);
 void knrinit(void);
 void kscan(struct token *t);
-extern int dlist;
+extern unsigned char dlist;
 extern unsigned char inagg;
 void out(struct token *t);
+void outsym(char *name, struct token *ref);
 void outt(unsigned char type);
 void outarr(struct tokarray *a);
 void pushb(struct token *t);
