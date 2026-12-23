@@ -58,7 +58,7 @@ static int
 leadWidth(struct type *t)
 {
     struct name *m;
-    int guard = 16;		/* a type cannot nest forever */
+    unsigned char guard = 16;		/* a type cannot nest forever */
 
     while (t && guard--) {
         if (t->flags & TF_ARRAY) {
@@ -208,7 +208,8 @@ streamInitVal(struct type *type)
     unsigned short member_offset;
     unsigned char is_struct;
     cstring str;
-    int slen, arrlen, i, b;
+    unsigned char slen;
+    int arrlen, i, b;
     int totalsz, leadsz, emitted;
     char buf[20];              /* used as strname in STRING, buf in expr */
     struct expr *e;

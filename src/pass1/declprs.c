@@ -22,26 +22,17 @@ static struct name *global = 0;
 
 void parsefunc(struct name *f);
 
-/* token -> storage class bit mapping */
-unsigned char
-sclassBit(token_t t)
-{
-    static unsigned char sc_bit[] = {
-        SC_TYPEDEF, SC_AUTO, SC_EXTERN, SC_STATIC, SC_REGISTER
-    };
-    if (t < SCLASS_MIN || t > SCLASS_MAX)
-        return 0;
-
-    t -= SCLASS_MIN;
-    return sc_bit[t];
-}
 unsigned char
 parseSclass()
 {
+	static unsigned char sc_bit[] = {
+		SC_TYPEDEF, SC_AUTO, SC_EXTERN, SC_STATIC, SC_REGISTER
+	};
 	unsigned char ret = 0;
 	unsigned char bit;
 
-	while ((bit = sclassBit(cur.type)) != 0) {
+	while (cur.type >= SCLASS_MIN && cur.type <= SCLASS_MAX &&
+	    (bit = sc_bit[cur.type - SCLASS_MIN]) != 0) {
 		if (ret & bit)
 			gripe(ER_P_SC);
 		ret |= bit;
@@ -162,16 +153,7 @@ declaration()
             while (cur.type != SEMI && cur.type != COMMA && cur.type != E_O_F) {
                 gettoken();
             }
-            if (cur.type == SEMI) {
-                gettoken();
-                break;
-            }
-            if (cur.type == COMMA) {
-                gettoken();
-                continue;
-            }
-            /* E_O_F */
-            break;
+            goto next_decl;
         }
 
         /*

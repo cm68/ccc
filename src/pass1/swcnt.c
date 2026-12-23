@@ -55,15 +55,3 @@ pushSwitch(void)
 	swStack[swDepth++] = idx;
 }
 
-void
-popSwitch(void)
-{
-	if (swDepth > 0)
-		swDepth--;
-}
-
-void
-resetSpanCnts(void)
-{
-	resetSwitch();
-}

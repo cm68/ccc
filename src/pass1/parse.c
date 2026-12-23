@@ -21,7 +21,7 @@ unsigned char swCount = 0;          /* number of switches in function */
 unsigned char swCapacity = 0;       /* allocated size of swList */
 unsigned char swStack[MAX_SWDEPTH]; /* nesting stack (indices into swList) */
 unsigned char swDepth = 0;          /* nesting depth */
-int spanStop;			/* set when a function definition ends */
+char spanStop;			/* set when a function definition ends */
 
 /*
  * If/else tracking: bitmap of has_else flags, one bit per if statement.
@@ -40,6 +40,25 @@ int spanStop;			/* set when a function definition ends */
 
 #ifdef DEBUG
 #endif
+
+static void
+swmark(struct swtab *sw, char stmt_count)
+{
+    if (sw->count)
+        astPut1(sw->lastoff,
+            (unsigned char)(stmt_count - sw->lastbase));
+    sw->lastbase = (unsigned char)stmt_count;
+    sw->count++;
+}
+
+static void
+skipCond(void)
+{
+    gettoken();
+    expect(LPAR, ER_S_NP);
+    parseExpr(PRI_ALL);
+    expect(RPAR, ER_S_NP);
+}
 
 char
 statement(void)
@@ -112,10 +131,7 @@ statement(void)
                 break;
             case IF:
             handle_if: {
-                gettoken();
-                expect(LPAR, ER_S_NP);
-                parseExpr(PRI_ALL);
-                expect(RPAR, ER_S_NP);
+                skipCond();
                 parseBlock();
                 if (cur.type == ELSE) {
                     gettoken();
@@ -132,10 +148,7 @@ statement(void)
                 if (VERBOSE(V_PHASE1))
                     fdprintf(2, "P1 SWITCH: cur=%d line=%d\n", cur.type, lineno);
 #endif
-                gettoken();
-                expect(LPAR, ER_S_NP);
-                parseExpr(PRI_ALL);
-                expect(RPAR, ER_S_NP);
+                skipCond();
                 expect(BEGIN, ER_S_SB);
                 statement();
                 expect(END, ER_S_CC);
@@ -143,7 +156,7 @@ statement(void)
                 break;
             case CASE:
                 gettoken();
-                parseConst(COLON);
+                parseConst();
                 expect(COLON, ER_S_NL);
                 break;
             case DEFAULT:
@@ -278,11 +291,7 @@ statement(void)
             e1 = parseExpr(13);  /* parse case value expression */
             expect(COLON, ER_S_NL);
             sw = &swList[swStack[swDepth - 1]];
-            if (sw->count)
-                astPut1(sw->lastoff,
-                    (unsigned char)(stmt_count - sw->lastbase));
-            sw->lastbase = (unsigned char)stmt_count;
-            sw->count++;
+            swmark(sw, stmt_count);
             e1 = foldTree(e1);
             emit1(CASE);
             sw->lastoff = astTell();
@@ -295,11 +304,7 @@ statement(void)
             gettoken();
             expect(COLON, ER_S_NL);
             sw = &swList[swStack[swDepth - 1]];
-            if (sw->count)
-                astPut1(sw->lastoff,
-                    (unsigned char)(stmt_count - sw->lastbase));
-            sw->lastbase = (unsigned char)stmt_count;
-            sw->count++;
+            swmark(sw, stmt_count);
             emit1(DEFAULT);
             sw->lastoff = astTell();
             emit1(0);

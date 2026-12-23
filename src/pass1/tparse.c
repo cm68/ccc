@@ -258,7 +258,7 @@ sameType(struct type *a, struct type *b)
  * Asking anyway is a constraint violation, not something to compute
  * around.  Both callers used to compute around it and get 0.
  */
-int
+char
 incomplete(struct type *t)
 {
 	if (!t)
@@ -530,7 +530,7 @@ getbasetype()
      */
     unsigned int off = 0;
     unsigned short s;	/* tag id, 0 = untagged */
-    int bitoff_accum;
+    unsigned char bitoff_accum;
     struct type *member_type;
     struct name *member;
     unsigned char is_union;

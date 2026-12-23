@@ -24,7 +24,7 @@ char *blockname();
  * If emitHdr is true and phase==2, emit block header.
  */
 void
-parseBlockEx(int emitHdr)
+parseBlockEx(unsigned char emitHdr)
 {
 	long cntoff = 0;
 	char cnt;
@@ -83,35 +83,11 @@ mklocal(struct name *n)
 	return c;
 }
 
-/*
- * Names that never get a frame slot, whatever scope they go out of.
- *
- * A function DECLARED in a block - "extern short _pnum();", or the
- * "char *file, *s_getmsg(), msg[80];" that K&R uses to name a routine
- * returning other than int - is an ordinary name carrying a function
- * type.  Captured as a local it grows a frame slot, and the call
- * becomes an indirect jump through that slot: whatever the frame
- * happened to hold.  An extern names storage that exists wherever it
- * is written, so it is never a slot either.
- *
- * Both walks that capture locals ask this.  capLocals sees only the
- * level it is called at and popScope sees every level below it, and
- * for a long time only the first refused these - so the declaration
- * that doprnt makes at the top of a function was right and the same
- * one a block deeper was not.
- */
-int
-notaslot(struct name *n)
-{
-	return (n->type && (n->type->flags & TF_FUNC)) ||
-	    (n->sclass & SC_EXTERN);
-}
-
 struct local *
 capLocals(void)
 {
 	struct local *locals_list = NULL;
-	struct local *tail = NULL;
+	struct local **tailp = &locals_list;
 	struct name *n;
 	struct local *copy;
 
@@ -121,20 +97,15 @@ capLocals(void)
 		if (n->is_tag || n->kind == kfdef)
 			continue;
 		/* kfdef is only the ones defined here - see notaslot */
-		if (notaslot(n))
+		if ((n->type && (n->type->flags & TF_FUNC)) ||
+		    (n->sclass & SC_EXTERN))
 			continue;
 
 		/* Capture this variable */
 		if (n->kind == kvar || n->kind == klocal || n->kind == kfunarg) {
 			copy = mklocal(n);
-
-			if (!locals_list) {
-				locals_list = copy;
-				tail = copy;
-			} else {
-				tail->next = copy;
-				tail = copy;
-			}
+			*tailp = copy;
+			tailp = &copy->next;
 		}
 	}
 
@@ -145,13 +116,8 @@ capLocals(void)
 	 * the blocks were entered, and that is what lets the frame
 	 * allocator overlay siblings in a single pass.
 	 */
-	if (blockLocals) {
-		if (tail)
-			tail->next = blockLocals;
-		else
-			locals_list = blockLocals;
-		clrblklocs();
-	}
+	*tailp = blockLocals;
+	blockLocals = NULL;
 
 	return locals_list;
 }

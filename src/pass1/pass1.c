@@ -148,11 +148,11 @@ process(char *f, char *o1, char *o2)
      */
     pushScope("global");
     for (;;) {
-        long spanBase = lexTell();
+        long spanBase = curStart;
         unsigned short spanStr = globalStrCtr;
-        int hitEof;
+        unsigned char hitEof;
 
-        resetSpanCnts();
+        resetSwitch();
         phase = 1;
         parseSpan();
         hitEof = cur.type == E_O_F;

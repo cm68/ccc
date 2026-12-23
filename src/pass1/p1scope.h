@@ -8,7 +8,7 @@
 #define _P1SCOPE_H
 
 extern unsigned char lexlevel;
-extern int spanStop;	/* a function definition just ended */
+extern char spanStop;	/* a function definition just ended */
 
 void pushScope(char *name);
 void popScope(void);

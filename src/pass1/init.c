@@ -66,11 +66,8 @@ doInitlzr(struct name *v)
                     /* Emit string data now for pointer-to-string fields */
                     cstring str = cur.v.str;
                     if (str) {
-                        unsigned char slen = str[0];
                         fmtstr(strname, "str%d", globalStrCtr++);
-                        setSeg(SEG_DATA);
-                        asmLabel(strname);
-                        asmDbStr((unsigned char *)str + 1, slen);
+                        emitStrData(strname, str);
                     }
                 }
                 if (depth > 0)
@@ -92,17 +89,13 @@ doInitlzr(struct name *v)
              */
             cstring str = cur.v.str;
             if (str) {
-                unsigned char slen = str[0];
                 struct type *t = v ? v->type : (struct type *)0;
-                int inarray = t && (t->flags & TF_ARRAY) &&
+                unsigned char inarray = t && (t->flags & TF_ARRAY) &&
                     t->sub->size == 1;
 
                 fmtstr(strname, "str%d", globalStrCtr++);
-                if (!inarray) {
-                    setSeg(SEG_DATA);
-                    asmLabel(strname);
-                    asmDbStr((unsigned char *)str + 1, slen);
-                }
+                if (!inarray)
+                    emitStrData(strname, str);
             }
             gettoken();
         } else {
@@ -115,14 +108,7 @@ doInitlzr(struct name *v)
     setSeg(SEG_DATA);
 
     /* Build label: globals get ::, statics get : */
-    if (v->sclass & SC_STATIC) {
-        char *p = staticName(fullname, v->id,
-            v->level > 1 ? curFuncId : 0,
-            v->static_id);
-        *p++ = ':';
-        *p = 0;
-    } else
-        fmtstr(fullname, "_%s::", nameOf(v->id));
+    varLabel(fullname, v);
     asmLine(fullname);
 
     /* Stream initializer and fix array size if needed */

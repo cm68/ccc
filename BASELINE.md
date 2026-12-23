@@ -154,3 +154,25 @@ with in-place compaction instead of ring rotation, replaced first-call buffer
 initializers with one-shot initialization, shared token-array scans and
 range pushes, and inlined filter helpers that had only one caller. Static
 behavior and worst-case dynamic usage are unchanged; only the image shrank.
+
+## Pass1 parser optimization pass
+
+After a pass1-only size pass on branch `smaller`, keeping the parser's
+`.ast`, `.dat` and appended `.nam` outputs byte-identical on all 59 compiler
+sources:
+
+| Metric | Baseline | Current | Change vs baseline |
+|--------|---------:|--------:|-------------------:|
+| c0 static image | 47,875 | 44,813 | -3,062 (-6.4%) |
+| c0 text | 44,802 | 41,772 | -3,030 |
+| c0 data | 3,073 | 3,041 | -32 |
+| worst c0 dynamic (`pass2/lower.c`) | 11,913 | 11,495 | -418 |
+| worst c0 stack | 1,077 | 659 | -418 |
+| worst c0 gap | 5,455 | 8,935 | +3,480 |
+| worst c0 peak (image + dynamic) | 59,788 | 56,308 | -3,480 |
+
+The pass removed dead parser helpers, shared repeated expression/declaration
+checks and emission fragments, narrowed byte-sized state and predicate
+returns, simplified list and constant construction paths, and inlined only
+single-site helpers where the measured target text shrank. Pass0 was not
+changed.

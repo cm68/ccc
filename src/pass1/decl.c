@@ -72,13 +72,9 @@ parsefunc(struct name *f)
 	 * its u.locals which contains locals for register allocation.
 	 * The 'f' from declare() might be a new entry without u.locals. */
 	if (phase == 2) {
-		struct name *n;
-		for (n = names; n; n = n->chain) {
-			if (n->kind == kfdef && n->id == f->id) {
-				phase1_func = n;
-				break;
-			}
-		}
+		phase1_func = findName(f->id, 0);
+		if (phase1_func && phase1_func->kind != kfdef)
+			phase1_func = NULL;
 		if (phase1_func) {
 			f = phase1_func;  /* Use the phase 1 version with u.locals */
 		}
@@ -304,14 +300,18 @@ parseSpan()
 #endif
 		/* Check if current token looks like start of a declaration */
 		/* Also check if it's a typedef name (SYM that's a typedef) */
-		if (isTypeToken(cur.type) ||
+		if ((cur.type >= INT && cur.type <= VOID) ||
 			cur.type == STATIC || cur.type == REGISTER ||
 			cur.type == AUTO || cur.type == EXTERN) {
 			declaration();
 		} else if (cur.type == ASM) {
 			/* Global asm block - get text and emit directly */
 			char *text = getAsmText();
-			emitGlobalAsm(text);
+
+			if (phase != 1 && text) {
+				setSeg(SEG_TEXT);
+				asmLine(text);
+			}
 			free(text);
 		} else {
 			/* Not a declaration - skip this token to avoid getting stuck */

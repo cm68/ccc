@@ -19,15 +19,6 @@ int exprCurCnt = 0;
 int exprHighWater = 0;
 #endif
 
-/* Check if token is a type keyword - exported for declare.c */
-int
-isTypeToken(unsigned char t)
-{
-    /* Type keywords are in range 128-138 (INT, CHAR, ... VOID);
-     * ENUM never reaches pass1 - cpp lowers enums to unsigned char */
-    return (t >= INT && t <= VOID);
-}
-
 /*
  * Counter for generating synthetic string literal names (prefix "str")
  * Exported so it can be reset between phases.
@@ -115,6 +106,12 @@ mkbin(unsigned char op, struct expr *l, struct expr *r, struct type *t)
     e->right = r;
     e->type = t;
     return e;
+}
+
+struct expr *
+mkconst(unsigned long v, struct type *t, unsigned char f)
+{
+	return mkexprI(CONST, 0, t, v, f);
 }
 
 /*
@@ -309,11 +306,35 @@ mkIncDec(struct expr *operand, unsigned char inc_op, unsigned char is_postfix)
  * anything of another size fell to the default and copied two bytes,
  * quietly losing the rest.
  */
-int
+char
 isaggr(struct type *t)
 {
 	return t && (t->flags & TF_AGGREGATE) &&
 	    !(t->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
+}
+
+/*
+ * Check assignment/argument/return compatibility for function values.
+ * relax allows a bare function name assigned/passed to an integer scalar.
+ */
+char
+fnCompatExpr(struct type *dst, struct expr *src, unsigned char relax)
+{
+	struct type *fa, *fb;
+	unsigned char nullp, intscalar;
+
+	fa = fnUnder(dst);
+	fb = src ? fnUnder(src->type) : 0;
+	if (!fa && !fb)
+		return 1;
+	nullp = src && (src->flags & E_CONST) && src->v == 0;
+	intscalar = dst && dst->size > 0 &&
+	    !(dst->flags & (TF_POINTER | TF_ARRAY | TF_FUNC | TF_AGGREGATE));
+	if (nullp)
+		return 1;
+	if (relax && fb && !fa && intscalar)
+		return 1;
+	return fa && fb && fnCompatible(fa, fb);
 }
 
 /*

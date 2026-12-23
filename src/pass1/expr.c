@@ -63,7 +63,7 @@ static unsigned char oppri[96] = {
 #define IS_CMPLOG(t) (OPPRI(t) & (TF_CMP | TF_LOG))
 
 /* assignment-op query for the split half - the table is private */
-int
+char
 isasgn(unsigned char t)
 {
     return IS_ASSIGN(t);
@@ -305,33 +305,10 @@ parseExpr(unsigned char pri)
         /* Determine result type */
         if (e->right) {
             if (is_assignment && assign_type) {
-                struct type *fa, *fb;
-                int nullp, intscalar;
-
-                fa = fnUnder(assign_type);
-                fb = fnUnder(e->right->type);
-                nullp = (e->right->flags & E_CONST) && e->right->v == 0;
-                intscalar = assign_type && assign_type->size > 0 &&
-                    !(assign_type->flags &
-                      (TF_POINTER | TF_ARRAY | TF_FUNC | TF_AGGREGATE));
-                /*
-                 * A function pointer is a promise about the calling
-                 * convention: which register the first argument
-                 * rides in and where the answer comes back.  A
-                 * signature that does not match is not a loose
-                 * assignment; it is a wrong call waiting to happen.
-                 *
-                 * A bare function name assigned to an integer is its
-                 * address, which is how this system's signal() takes
-                 * a handler and how ddt-style code stores vectors.
-                 */
-                if (fa || fb) {
-                    if (!nullp && !(fb && !fa && intscalar) &&
-                        (!fa || !fb || !fnCompatible(fa, fb)))
-                        gripe(ER_E_FT);
-                } else if (!ptrcompat(assign_type, e->right->type)) {
+                if (!fnCompatExpr(assign_type, e->right, 1))
+                    gripe(ER_E_FT);
+                else if (!ptrcompat(assign_type, e->right->type))
                     gripe(ER_E_PT);
-                }
                 e->type = assign_type;
             }
             else if (IS_CMPLOG(op))
@@ -414,8 +391,7 @@ parseExpr(unsigned char pri)
                     e->right->v *= esz;
                 } else {
                     e->right = mkbin(STAR, e->right,
-                        mkexprI(CONST, 0, inttype,
-                            (unsigned long)esz, E_CONST), inttype);
+                        mkconst((unsigned long)esz, inttype, E_CONST), inttype);
                 }
             }
         } else {
@@ -437,8 +413,8 @@ struct expr *
 scaleptr(struct expr *e)
 {
     struct type *lt = e->left->type, *rt = e->right->type;
-    int lp = (lt->flags & (TF_POINTER|TF_ARRAY)) != 0;
-    int rp = (rt->flags & (TF_POINTER|TF_ARRAY)) != 0;
+    unsigned char lp = (lt->flags & (TF_POINTER|TF_ARRAY)) != 0;
+    unsigned char rp = (rt->flags & (TF_POINTER|TF_ARRAY)) != 0;
     struct type *pt = lp ? lt : rt;
     struct expr *n, *scaled, **side;
     int size;
@@ -506,7 +482,7 @@ scaleptr(struct expr *e)
          */
         if (e->op != MINUS)
             return e;
-        n = mkexprI(CONST, 0, inttype, (unsigned long)size, E_CONST);
+        n = mkconst((unsigned long)size, inttype, E_CONST);
         return mkbin(DIV, e, n, inttype);
     }
 
@@ -516,7 +492,7 @@ scaleptr(struct expr *e)
         (*side)->v *= size;
         return e;
     }
-    n = mkexprI(CONST, 0, inttype, (unsigned long)size, E_CONST);
+    n = mkconst((unsigned long)size, inttype, E_CONST);
     scaled = mkbin(STAR, *side, n, inttype);
     *side = scaled;
     return e;
@@ -529,7 +505,7 @@ scaleptr(struct expr *e)
 unsigned long constVal;
 
 void
-parseConst(unsigned char token)
+parseConst(void)
 {
 	struct expr *e;
 	unsigned char save_phase;

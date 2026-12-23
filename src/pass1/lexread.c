@@ -49,7 +49,7 @@ int lineno = 0;
 static char filenameBuf[128];
 
 /* Input buffer */
-static int lexFd = -1;
+static char lexFd = -1;
 static unsigned char lexBuf[128];
 static int lexPos = 0;
 static int lexValid = 0;
@@ -344,12 +344,6 @@ shifttok(void)
  * lexSeek re-primes, so on return cur is the token that started there
  * and next is the one after it, exactly as when the mark was taken.
  */
-long
-lexTell(void)
-{
-	return curStart;
-}
-
 void
 lexSeek(long off)
 {
@@ -388,7 +382,8 @@ loadScores(char *fn)
 	char nf[128];
 	char *dot;
 	unsigned char b[2];
-	int fd, nb, n;
+	char fd;
+	int nb, n;
 
 	n = strlen(fn);
 	if (n < 3 || n + 3 > (int)sizeof(nf))
@@ -422,7 +417,7 @@ loadScores(char *fn)
 /*
  * Is this name mentioned exactly once in the whole stream?
  */
-int
+char
 idOnce(unsigned short id)
 {
 	if (!scoreMap || id == 0 || id > scoreN)
@@ -466,20 +461,6 @@ lexClose(void)
 		close(lexFd);
 		lexFd = -1;
 	}
-}
-
-/*
- * Rewind lexeme file to start for phase 2
- */
-void
-lexRewind(void)
-{
-	/* Reset line tracking */
-	filename = "(unknown)";
-	lineno = 0;
-
-	/* the start of the file is just a position like any other */
-	lexSeek(0);
 }
 
 /*

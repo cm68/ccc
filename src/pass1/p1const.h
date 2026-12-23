@@ -10,7 +10,6 @@
 
 #include "p1base.h"
 
-extern int isTypeToken(unsigned char t);
 /*
  * parseConst leaves its answer here rather than returning it.  A long
  * return travels in HL:DE and costs every call site the unpacking;
@@ -19,6 +18,6 @@ extern int isTypeToken(unsigned char t);
  * finished with it before the outer one stores its own.
  */
 extern unsigned long constVal;
-void parseConst(unsigned char priority);
+void parseConst(void);
 
 #endif

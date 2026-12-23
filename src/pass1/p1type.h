@@ -101,9 +101,9 @@ extern void fnparamsFree(struct name *func);
 #define TF_VARIADIC     0x80    // for functions: has ... parameter
 
 extern struct type *getbasetype();
-extern int incomplete(struct type *t);
+extern char incomplete(struct type *t);
 extern unsigned char parseSclass();
-extern int isBasicType(struct type *t);
+extern char isBasicType(struct type *t);
 struct type *getType(char flags, struct type *sub, int count);
 int typesize(struct type *t);
 struct type *fnArgType(struct type *t, unsigned char i);

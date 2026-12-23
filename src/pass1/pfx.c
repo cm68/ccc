@@ -61,17 +61,9 @@ pfxSym(void)
             /* Create implicit function declaration: int name() */
             tp = fnType(inttype, 0, 0);
 
-            np = (struct name *)galloc(sizeof(struct name));
-            /* Initialize in struct field order */
-            np->id = symid;
-            np->type = tp;
-            /* chain set by addName */
-            np->kind = kvar;
+            np = newName(symid, kvar, tp, 0);
             np->level = 1;  /* Global scope */
-            /* is_tag = 0 from calloc */
             np->sclass = SC_EXTERN;
-
-            np = addName(np);
             /*
              * At file scope, which is what the level above asks for
              * and what addName overwrote with the level we happen to
@@ -98,7 +90,7 @@ pfxSym(void)
                      nameOf(symid));
 #endif
             gripe(ER_E_UD);
-            return mkexprI(CONST, 0, inttype, 0, 0);
+            return mkconst(0, inttype, 0);
         }
     }
 
@@ -108,7 +100,7 @@ pfxSym(void)
          * uchar -> ulong argument promotion (clobbers the
          * loaded byte), yielding 0 for every enum. */
         uofs = np->w.m.offset;
-        e = mkexprI(CONST, 0, inttype, uofs, E_CONST);
+        e = mkconst(uofs, inttype, E_CONST);
     } else {
         tp = np->type;
         e1 = mkexprI(SYM, 0, tp, 0, 0);
@@ -157,7 +149,7 @@ pfxCast(void)
          * nobody emitted it.
          */
         if (e1) {
-            int srcval, plain;
+            unsigned char srcval, plain;
 
             /*
              * A cast is a width change only when the source is a
@@ -203,24 +195,15 @@ pfxCast(void)
                  * Signed targets sign-extend from the new width so
                  * the value still means what the type says.
                  */
+                e1->type = tp;
                 if ((e1->flags & E_CONST) && tp &&
                     !(tp->flags & (TF_POINTER | TF_ARRAY | TF_FUNC |
-                                   TF_AGGREGATE))) {
-                    if (tp->size == 1) {
-                        e1->v &= 0xff;
-                        if (!(tp->flags & TF_UNSIGNED) && (e1->v & 0x80))
-                            e1->v |= 0xffffff00L;
-                    } else if (tp->size == 2) {
-                        e1->v &= 0xffff;
-                        if (!(tp->flags & TF_UNSIGNED) && (e1->v & 0x8000L))
-                            e1->v |= 0xffff0000L;
-                    }
-                }
-                e1->type = tp;
+                                   TF_AGGREGATE)))
+                    wrapconst(e1);
                 e = e1;
             }
         } else {
-            e = mkexprI(CONST, 0, tp, 0, 0);
+            e = mkconst(0, tp, 0);
         }
     } else {
         /*
@@ -425,7 +408,7 @@ pfxSizeof(void)
      */
     if (incomplete(t))
         gripe(ER_D_IA);
-    return mkexprI(CONST, 0, inttype, t ? typesize(t) : 0, E_CONST);
+    return mkconst(t ? typesize(t) : 0, inttype, E_CONST);
 }
 
 struct expr *
@@ -440,15 +423,13 @@ parsePrefix(void)
 
     case LNUMBER:
         /* the source said L, so it is a long however small it is */
-        e = mkexprI(CONST, 0, longtype, (unsigned long)cur.v.numeric,
-                    E_CONST);
+        e = mkconst((unsigned long)cur.v.numeric, longtype, E_CONST);
         gettoken();
         break;
 
     case INUMBER:
         /* folded upstream from an int-typed construct */
-        e = mkexprI(CONST, 0, inttype, (unsigned long)cur.v.numeric,
-                    E_CONST);
+        e = mkconst((unsigned long)cur.v.numeric, inttype, E_CONST);
         gettoken();
         break;
 
@@ -466,7 +447,7 @@ parsePrefix(void)
              * sval <= 2147483647L trips a zc3 bug (rewritten to
              * < LONG_MIN, always false) */
             t = longtype;
-        e = mkexprI(CONST, 0, t, (unsigned long)sval, E_CONST);
+        e = mkconst((unsigned long)sval, t, E_CONST);
         gettoken();
         break;
 

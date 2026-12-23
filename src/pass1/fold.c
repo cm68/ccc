@@ -23,7 +23,7 @@ extern void freeNode(struct expr *e);
  * the unary and binary folds both need; keeping one copy here is what
  * stops them drifting apart.
  */
-static void
+void
 wrapconst(struct expr *n)
 {
     if (!n->type || (n->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
@@ -45,6 +45,15 @@ wrapconst(struct expr *n)
  * subtree.  Every fold path does the same bookkeeping, so it lives
  * here once.
  */
+static void
+dropnode(struct expr *e)
+{
+    e->left = NULL;
+    e->next = NULL;
+    e->right = NULL;
+    freeNode(e);
+}
+
 static struct expr *
 foldconst(struct expr *e, struct expr *left, unsigned long v,
     struct type *type)
@@ -58,11 +67,21 @@ foldconst(struct expr *e, struct expr *left, unsigned long v,
     left->left = NULL;
     left->right = NULL;
     FreeExpr(e->right);
-    e->left = NULL;
-    e->next = NULL;
-    e->right = NULL;
-    freeNode(e);
+    dropnode(e);
     return left;
+}
+
+static char
+relfold(unsigned char op, long a, long b)
+{
+    switch (op) {
+    case EQ: return a == b;
+    case NEQ: return a != b;
+    case LT: return a < b;
+    case GT: return a > b;
+    case LE: return a <= b;
+    default: return a >= b;
+    }
 }
 
 /*
@@ -73,8 +92,8 @@ struct expr *
 foldNode(struct expr *e)
 {
     unsigned long lv, rv;
-    int rel = 0;
-    int lsz, rsz, luns, runs, cuns;
+    unsigned char rel = 0;
+    unsigned char lsz, rsz, luns, runs, cuns;
     long sl, sr;
     unsigned char op;
     struct expr *left, *right, *result;
@@ -120,17 +139,7 @@ foldNode(struct expr *e)
         if (e->op == NEG) uv = -uv;
         else if (e->op == NOT) uv = ~uv;
         else if (e->op == BANG) uv = !uv;
-        left->type = e->type;
-        left->v = uv;
-        wrapconst(left);
-        left->flags = E_CONST | (e->flags & E_FUNARG);
-        left->next = e->next;
-        left->left = NULL;
-        left->right = NULL;
-        e->left = NULL;
-        e->next = NULL;
-        freeNode(e);
-        return left;
+        return foldconst(e, left, uv, e->type);
     }
 
     if (!e->left || !e->right)
@@ -233,12 +242,10 @@ foldNode(struct expr *e)
         right->left = right->right = NULL;
         result->next = e->next;
         result->flags |= (e->flags & E_FUNARG);
-        e->left = e->right = NULL;
-        e->next = NULL;
         FreeExpr(left);
         FreeExpr(dead);
         freeNode(right);
-        freeNode(e);
+        dropnode(e);
         return result;
     }
 
@@ -285,11 +292,8 @@ foldNode(struct expr *e)
              */
             result->next = e->next;
             result->flags |= (e->flags & E_FUNARG);
-            e->left = NULL;
-            e->next = NULL;
             FreeExpr(right);
-            e->right = NULL;
-            freeNode(e);
+            dropnode(e);
             return result;
         }
     }
@@ -322,21 +326,9 @@ foldNode(struct expr *e)
      * an int whatever was tested.  Dropping the right subtree is the
      * semantics, not an optimisation - nothing in it may run.
      */
-    if ((op == LAND || op == LOR) && (left->flags & E_CONST) &&
+    if (op >= LAND && op <= LOR && (left->flags & E_CONST) &&
         (op == LAND ? left->v == 0 : left->v != 0)) {
-        left->op = CONST;
-        left->v = (op == LOR);
-        left->type = inttype;
-        left->flags = E_CONST | (e->flags & E_FUNARG);
-        left->next = e->next;
-        left->left = NULL;
-        left->right = NULL;
-        FreeExpr(right);
-        e->left = NULL;
-        e->next = NULL;
-        e->right = NULL;
-        freeNode(e);
-        return left;
+        return foldconst(e, left, (op == LOR), inttype);
     }
 
     /* Both operands must be constants for full folding */
@@ -356,29 +348,25 @@ foldNode(struct expr *e)
      * 32-bit compare of the two bit patterns is the promoted
      * comparison.  The result is int, as a relation always is.
      */
-    if ((op == EQ || op == NEQ || op == LT || op == GT || op == LE ||
-         op == GE) &&
-        ((left->type && left->type->size > 2 &&
-          !(left->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC))) ||
-         (right->type && right->type->size > 2 &&
-          !(right->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC))))) {
-        int c, u;
+    if (op >= EQ && op <= GT) {
+        unsigned char lu, ru, u;
 
-        u = (left->type && left->type->size > 2 &&
-             (left->type->flags & TF_UNSIGNED)) ||
-            (right->type && right->type->size > 2 &&
-             (right->type->flags & TF_UNSIGNED));
-        if (u)
-            c = lv < rv ? -1 : (lv != rv);
-        else
-            c = (long)lv < (long)rv ? -1 : (lv != rv);
-        if (op == EQ) lv = (c == 0);
-        else if (op == NEQ) lv = (c != 0);
-        else if (op == LT) lv = (c < 0);
-        else if (op == GT) lv = (c > 0);
-        else if (op == LE) lv = (c <= 0);
-        else lv = (c >= 0);
-        return foldconst(e, left, lv, inttype);
+        lu = left->type && left->type->size > 2 &&
+            !(left->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
+        ru = right->type && right->type->size > 2 &&
+            !(right->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
+        if (lu || ru) {
+            char c;
+
+            u = (lu && (left->type->flags & TF_UNSIGNED)) ||
+                (ru && (right->type->flags & TF_UNSIGNED));
+            if (u)
+                c = lv < rv ? -1 : (lv != rv);
+            else
+                c = (long)lv < (long)rv ? -1 : (lv != rv);
+            lv = relfold(op, c, 0);
+            return foldconst(e, left, lv, inttype);
+        }
     }
 
     /*
@@ -417,6 +405,16 @@ foldNode(struct expr *e)
     else
         cuns = runs;
 
+    if (op == DIV || op == MOD || (op >= EQ && op <= GT)) {
+        if (cuns) {
+            sl = (long)(lv & 0xffff);
+            sr = (long)(rv & 0xffff);
+        } else {
+            sl = (short)lv;
+            sr = (short)rv;
+        }
+    }
+
     switch (op) {
     case PLUS:   lv += rv; break;
     case MINUS:  lv -= rv; break;
@@ -429,13 +427,6 @@ foldNode(struct expr *e)
          * -32768..32767.  Both orders are the same as signed long
          * order in that range, so one division does for both.
          */
-        if (cuns) {
-            sl = (long)(lv & 0xffff);
-            sr = (long)(rv & 0xffff);
-        } else {
-            sl = (short)lv;
-            sr = (short)rv;
-        }
         if (sr == 0)
             return e;
         if (op == DIV)
@@ -473,19 +464,7 @@ foldNode(struct expr *e)
          * signed long, and the signed order matches the unsigned
          * 16-bit order because the unsigned values are non-negative.
          */
-        if (cuns) {
-            sl = (long)(lv & 0xffff);
-            sr = (long)(rv & 0xffff);
-        } else {
-            sl = (short)lv;
-            sr = (short)rv;
-        }
-        if (op == EQ) lv = (sl == sr);
-        else if (op == NEQ) lv = (sl != sr);
-        else if (op == LT) lv = (sl < sr);
-        else if (op == GT) lv = (sl > sr);
-        else if (op == LE) lv = (sl <= sr);
-        else lv = (sl >= sr);
+        lv = relfold(op, sl, sr);
         rel = 1;
         break;
     /*

@@ -12,6 +12,5 @@ struct expr;
 
 void FreeExpr(struct expr *e);
 void hlOpen(void);
-int isTypeToken(unsigned char t);
 
 #endif

@@ -21,6 +21,21 @@ extern unsigned short hlArgSym;
 extern unsigned short globalStrCtr;
 void hlArg(unsigned short id);
 
+/* cur is just past '('; consume the type or expression and its ')'.
+ * Return 1 when it was a cast type, 0 for a parenthesized expression. */
+static char
+skipParenTail(void)
+{
+    if (isCastStart()) {
+        parseTypeName();
+        expect(RPAR, ER_E_SP);
+        return 1;
+    }
+    skipExpr(0);
+    expect(RPAR, ER_E_SP);
+    return 0;
+}
+
 /*
  * Skip an expression without building a tree (phase 1)
  * Consumes tokens to stay synchronized with the lexer.
@@ -33,8 +48,6 @@ skipExpr(unsigned char pri)
     unsigned char p, is_assign;
     struct name *np = NULL;
     char namebuf[32];
-    char *symname;
-    int size;
 
     /* Handle prefix/primary */
     switch (cur.type) {
@@ -46,12 +59,8 @@ skipExpr(unsigned char pri)
 
     case STRING:
         /* Phase 1: emit string literal data */
-        size = (unsigned char)cur.v.str[0];
-        symname = (char *)cur.v.str + 1;
         fmtstr(namebuf, "str%d", globalStrCtr++);
-        setSeg(SEG_DATA);
-        asmLabel(namebuf);
-        asmDbStr((unsigned char *)symname, size);
+        emitStrData(namebuf, cur.v.str);
         gettoken();
         while (cur.type == STRING)
             gettoken();
@@ -71,14 +80,8 @@ skipExpr(unsigned char pri)
 
     case LPAR:
         gettoken();
-        if (isCastStart()) {
-            parseTypeName();
-            expect(RPAR, ER_E_SP);
+        if (skipParenTail())
             skipExpr(OP_PRI_MULT - 1);
-        } else {
-            skipExpr(0);
-            expect(RPAR, ER_E_SP);
-        }
         break;
 
     case AND:
@@ -145,13 +148,7 @@ skipExpr(unsigned char pri)
         szskip++;
         if (cur.type == LPAR) {
             gettoken();
-            if (isCastStart()) {
-                parseTypeName();
-                expect(RPAR, ER_E_SP);
-            } else {
-                skipExpr(0);
-                expect(RPAR, ER_E_SP);
-            }
+            skipParenTail();
         } else {
             skipExpr(OP_PRI_MULT - 1);
         }
