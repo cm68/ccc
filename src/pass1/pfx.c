@@ -14,24 +14,6 @@
 #include "p1name.h"
 #include "p1lex.h"
 
-/* string literal: refer to the strN emitted in phase 1 */
-struct expr *
-pfxString(void)
-{
-    struct name *np;
-    struct expr *e;
-
-    np = (struct name *)galloc(sizeof(struct name));
-    np->id = SYNTH + globalStrCtr++;
-    np->type = getType(TF_POINTER, chartype, 0);
-    np->kind = kvar;
-    np->level = 1;
-    e = mkexprI(STRING, 0, np->type, 0, E_CONST);
-    e->var = (struct var *)np;
-    gettoken();
-    return e;
-}
-
 /* Symbol reference - SYM = address
  * For variables: wrap in DEREF to get value
  * For functions: return address (decay to function pointer)
@@ -416,6 +398,7 @@ parsePrefix(void)
 {
     unsigned char inc_op;
     struct expr *e = 0;
+    struct name *np;
     struct type *t;
     long sval;
 
@@ -452,7 +435,14 @@ parsePrefix(void)
         break;
 
     case STRING:
-        e = pfxString();
+        np = (struct name *)galloc(sizeof(struct name));
+        np->id = SYNTH + globalStrCtr++;
+        np->type = getType(TF_POINTER, chartype, 0);
+        np->kind = kvar;
+        np->level = 1;
+        e = mkexprI(STRING, 0, np->type, 0, E_CONST);
+        e->var = (struct var *)np;
+        gettoken();
         break;
 
     case SYM:

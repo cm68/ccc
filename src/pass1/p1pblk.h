@@ -12,7 +12,6 @@
 struct local;
 struct name;
 
-void parseBlockEx(unsigned char emitHdr);
 void parseBlock(void);
 struct local *mklocal(struct name *n);
 struct local *capLocals(void);

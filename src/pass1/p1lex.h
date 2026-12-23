@@ -40,6 +40,7 @@ struct token {
  */
 #define SYNTH 0x8000		/* + n: the strn literal */
 extern char *nameOf(unsigned short id);
+extern char *fmtName(char *buf, unsigned short id);
 extern char *staticName(char *buf, unsigned short id, unsigned short fid,
     unsigned char sid);
 
@@ -91,8 +92,8 @@ void outbytes(int fd, char *p, int n);
 void asmStr(char *s);
 void asmLine(char *s);
 void emitStrData(char *label, char *str);
+void strLabel(char *buf);
 void asmDb(int val);
-void asmDbStr(unsigned char *data, int len);
 void asmDw(int val);
 void asmDwSym(char *name);
 

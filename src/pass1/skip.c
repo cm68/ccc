@@ -59,7 +59,7 @@ skipExpr(unsigned char pri)
 
     case STRING:
         /* Phase 1: emit string literal data */
-        fmtstr(namebuf, "str%d", globalStrCtr++);
+        strLabel(namebuf);
         emitStrData(namebuf, cur.v.str);
         gettoken();
         while (cur.type == STRING)

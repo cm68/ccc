@@ -22,7 +22,7 @@
  * If emitHdr is true and phase==2, emit block header.
  */
 void
-parseBlockEx(unsigned char emitHdr)
+parseBlock(void)
 {
 	long cntoff = 0;
 	char cnt;
@@ -32,23 +32,17 @@ parseBlockEx(unsigned char emitHdr)
 	/* In phase 2, emit block header since we consumed BEGIN.  Its
 	 * statement count is only known when the body ends, so the byte
 	 * is a placeholder until then. */
-	if (emitHdr && phase == 2) {
+	if (phase == 2) {
 		emit1(AST_BLOCK);
 		emit1(0);  /* no decls - hoisted to function */
 		cntoff = astTell();
 		emit1(0);
 	}
 	cnt = statement();
-	if (emitHdr && phase == 2)
+	if (phase == 2)
 		astPut1(cntoff, (unsigned char)cnt);
 	popScope();
 	expect(END, ER_S_CC);
-}
-
-void
-parseBlock(void)
-{
-	parseBlockEx(1);  /* emit header by default */
 }
 
 /*

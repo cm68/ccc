@@ -66,7 +66,7 @@ doInitlzr(struct name *v)
                     /* Emit string data now for pointer-to-string fields */
                     cstring str = cur.v.str;
                     if (str) {
-                        fmtstr(strname, "str%d", globalStrCtr++);
+                        strLabel(strname);
                         emitStrData(strname, str);
                     }
                 }
@@ -93,7 +93,7 @@ doInitlzr(struct name *v)
                 unsigned char inarray = t && (t->flags & TF_ARRAY) &&
                     t->sub->size == 1;
 
-                fmtstr(strname, "str%d", globalStrCtr++);
+                strLabel(strname);
                 if (!inarray)
                     emitStrData(strname, str);
             }

@@ -50,7 +50,7 @@ static char filenameBuf[128];
 
 /* Input buffer */
 static char lexFd = -1;
-static unsigned char lexBuf[128];
+static unsigned char lexBuf[64];
 static int lexPos = 0;
 static int lexValid = 0;
 /*
@@ -172,7 +172,7 @@ readLE4(void)
 char *
 nameOf(unsigned short id)
 {
-	static char nbuf[2][16];
+	static char nbuf[2][9];
 	static unsigned char flip;
 	char *b;
 

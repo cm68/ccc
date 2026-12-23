@@ -197,3 +197,23 @@ This iteration removed a redundant function-type cache search (`fnAlloc` /
 their oversized parents, simplified sign wrapping and address/aggregate
 predicates, merged statement counting paths, removed dead arguments from
 `pushScope`, and retained only measured text reductions.
+
+## Pass1 parser third optimization pass
+
+After a third pass1-only iteration on branch `smaller`, preserving all 59
+compiler sources' `.ast`, `.dat` and `.nam` outputs byte-for-byte:
+
+| Metric | Baseline | Previous pass1 | Current | Change vs baseline |
+|--------|---------:|---------------:|--------:|-------------------:|
+| c0 static image | 47,875 | 44,107 | 43,785 | -4,090 (-8.5%) |
+| c0 text | 44,802 | 41,091 | 40,876 | -3,926 |
+| c0 data | 3,073 | 3,016 | 2,909 | -164 |
+| worst c0 dynamic (`pass2/lower.c`) | 11,913 | 11,495 | 11,491 | -422 |
+| worst c0 stack | 1,077 | 659 | 655 | -422 |
+| worst c0 gap | 5,455 | 9,641 | 9,967 | +4,512 |
+| worst c0 peak (image + dynamic) | 59,788 | 55,602 | 55,276 | -4,512 |
+
+This iteration extracted the fold arithmetic and struct-member parser stages
+from their oversized parents, shared label formatting, simplified static-name
+and block-body paths, trimmed lexer buffers, and inlined single-use helpers
+only where the linked image shrank.

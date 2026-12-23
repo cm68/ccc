@@ -56,12 +56,26 @@ int fdprintf(unsigned char fd, char *fmt, ...);
  * _f.n without either being wrong.
  */
 char *
+fmtName(char *buf, unsigned short id)
+{
+	return fmtstr(buf, "_%s", nameOf(id));
+}
+
+char *
 staticName(char *buf, unsigned short id, unsigned short fid,
     unsigned char sid)
 {
 	if (!fid)
-		return fmtstr(buf, "_%s", nameOf(id));
-	return fmtstr(fmtstr(buf, "_%s", nameOf(fid)), ".%d", sid - 1);
+		return fmtName(buf, id);
+	return fmtstr(fmtName(buf, fid), ".%d", sid - 1);
+}
+
+void
+strLabel(char *buf)
+{
+	extern unsigned short globalStrCtr;
+
+	fmtstr(buf, "str%d", globalStrCtr++);
 }
 
 #ifdef __GNUC__
@@ -399,14 +413,6 @@ void asmLine(char *s)
 	outbytes(asmFd, "\n", 1);
 }
 
-void emitStrData(char *label, char *str)
-{
-	setSeg(SEG_DATA);
-	asmStr(label);
-	asmLine(":");
-	asmDbStr((unsigned char *)str + 1, (unsigned char)str[0]);
-}
-
 void asmDb(int val)
 {
 	char buf[16];
@@ -421,12 +427,18 @@ char asciibuf[64];
  * Format: .db "text", 0x##, "more text", 0x0
  * asz takes strings in double quotes; single quotes are char literals.
  */
-void asmDbStr(unsigned char *data, int len)
+void emitStrData(char *label, char *str)
 {
+	unsigned char *data;
 	char *p;
-	int i;
+	int i, len;
 	unsigned char start, runlen, c, needcomma;
 
+	setSeg(SEG_DATA);
+	asmStr(label);
+	asmLine(":");
+	data = (unsigned char *)str + 1;
+	len = (unsigned char)str[0];
 	asmStr("\t.db ");
 	needcomma = 0;
 

@@ -64,7 +64,7 @@ emitLocals(struct local *locals)
 		else if (local->static_id)
 			fmtstr(lbuf, "L%d", local->static_id - 1);
 		else
-			fmtstr(lbuf, "%s", nameOf(local->id));
+			strcpy(lbuf, nameOf(local->id));
 		emit1(AST_DECL);
 		emit1(typeSfx(local->type));
 		emitS(lbuf);
@@ -184,10 +184,7 @@ emitFuncPre(struct name *func)
 	 * returned an unsigned type static, and five of them left the
 	 * symbol table in a build that had been linking.
 	 */
-	if (func->sclass & SC_STATIC)
-		staticName(func_name, func->id, 0, 0);
-	else
-		fmtstr(func_name, "_%s", nameOf(func->id));
+	fmtName(func_name, func->id);
 	emit1(AST_FUNC);
 	{
 		char t = func->type->sub ? typeSfx(func->type->sub) : 'v';
@@ -217,15 +214,14 @@ emitFuncPre(struct name *func)
 void
 varLabel(char *buf, struct name *v)
 {
-	if (v->sclass & SC_STATIC) {
-		char *p = staticName(buf, v->id,
-		    v->level > 1 ? curFuncId : 0,
-		    v->static_id);
+	char *p = staticName(buf, v->id,
+	    (v->sclass & SC_STATIC) && v->level > 1 ? curFuncId : 0,
+	    v->static_id);
 
+	*p++ = ':';
+	if (!(v->sclass & SC_STATIC))
 		*p++ = ':';
-		*p = 0;
-	} else
-		fmtstr(buf, "_%s::", nameOf(v->id));
+	*p = 0;
 }
 
 /*

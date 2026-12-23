@@ -194,7 +194,7 @@ symName(char *buf, struct name *m)
         staticName(buf, m->id, m->level > 1 ? curFuncId : 0,
             m->static_id);
     else
-        fmtstr(buf, "_%s", nameOf(m->id));
+        fmtName(buf, m->id);
 }
 
 static int
@@ -387,7 +387,7 @@ streamInitVal(struct type *type)
             count = slen + 1;  /* Array size for char[] = "..." */
         } else {
             /* Pointer to string - just emit reference (data emitted in phase 1) */
-            fmtstr(buf, "str%d", globalStrCtr++);
+            strLabel(buf);
             asmDwSym(buf);
             count = 1;
         }

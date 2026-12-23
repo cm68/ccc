@@ -7,6 +7,7 @@
 #include "p1expr.h"
 #include "p1type.h"
 #include "p1named.h"
+#include "p1stmt.h"
 #include "p1lex.h"
 #include "p1outh.h"
 
@@ -190,8 +191,8 @@ emitSymRef(struct name *np, struct type *type)
 	 */
 	if (np->level > 1 && !(np->sclass & (SC_EXTERN | SC_STATIC))) {
 		struct local *local = findInLocals(np);
-		char reg = local ? localReg(local) : np->w.r.reg;
-		short off = local ? localOff(local) : np->w.r.frm_off;
+		char reg = local ? local->reg : np->w.r.reg;
+		short off = local ? local->frm_off : np->w.r.frm_off;
 
 		if (reg) {
 			emitOT(REGVAR, type);

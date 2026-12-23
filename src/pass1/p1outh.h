@@ -30,7 +30,5 @@ struct type *opwidth(struct expr *e);
 char typeSfx(struct type *t);
 int cntCondLbls(struct expr *e);
 
-char localReg(struct local *l);
-short localOff(struct local *l);
 
 #endif
