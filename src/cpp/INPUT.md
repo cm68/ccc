@@ -49,8 +49,9 @@ Stripped before tokenization:
   asm const volatile sizeof
   ```
 
-  **`float` and `double` are not keywords.** ccc has no floating point, and
-  they are deliberately left unreserved so a program can typedef them.
+  **`float` and `double` are not keywords.** They are ordinary identifiers
+  until a source includes `float.h` (which typedefs both to `long`); pass0
+  then knows those typedef'd names as float markers.
 
   `signed`, `const`, and `volatile` are accepted lexically (so existing headers
   parse) but see the restrictions below — `const`/`volatile` are dropped from
@@ -81,9 +82,10 @@ Handled by `isnumber()` / `getint()` in `lex.c`:
   constant long, because everything downstream sizes a constant by how big it
   is. (`5L` was a byte until `LNUMBER` was wired up, so passing one to a
   function put two bytes on the stack where the callee read four.)
-- **Float literals are rejected.** `3.14`, `1.0e10`, `.5` and their `f`/`l`
-  suffixes are all *scanned* — so the lexer stays in step with the source —
-  and then raise `ER_C_CD` and yield 0. ccc has no floating point.
+- **Float literals** (`3.14`, `1.0e10`, `.5`, with optional exponents) are
+  scanned into the 32-bit `float.s` bit pattern and tagged `FNUMBER`; pass0
+  rewrites them to `LNUMBER` before pass1 sees the stream.  Mixed float and
+  non-float operands are diagnosed with `ER_C_FX`.
 - A `.` is only treated as the start of a float when what follows is a digit,
   `e`/`E`, or a non-identifier character. That is what keeps `1.foo` a member
   access rather than a malformed number.

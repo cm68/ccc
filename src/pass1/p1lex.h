@@ -50,6 +50,11 @@ extern void lexRewind(void);
 long lexTell(void);
 void lexSeek(long off);
 
+/* AST output seeks: absolute offsets in the .ast being written */
+long astTell(void);
+void astPut1(long off, unsigned char v);
+extern long funcBodyCntOff;	/* outfn.c: the function body's count slot */
+
 /* Error reporting */
 extern int lineno;
 extern char *filename;
@@ -57,6 +62,7 @@ extern int exitCode;
 
 /* cc1.c */
 extern void gripe(error_t errcode);
+extern void warn(char *msg);
 extern void fatal(error_t errcode);
 extern char *galloc(unsigned int size);
 extern char *permalloc(unsigned int n);
@@ -68,7 +74,7 @@ void process(char *f, char *o1, char *o2);
 void usage(char *complaint);
 
 /* util.c */
-#ifndef CCC
+#ifdef __GNUC__
 char *bitdef(unsigned char v, char **defs);
 #endif
 char *fmtstr(char *buf, char *fmt, ...);

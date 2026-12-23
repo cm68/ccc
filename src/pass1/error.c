@@ -6,11 +6,8 @@
  * including the whole of pass1's world costs cpp the room it needs to
  * hold the source.  See p1expr.h for what the split is for.
  */
-#include <stdlib.h>
-#ifdef CCC
-#include <unixio.h>
-#else
-#endif
+#include "p1mem.h"
+#include "p1io.h"
 #include "debug.h"
 #include "token.h"		/* token_t */
 #undef DEF_ERRMSG
@@ -21,7 +18,6 @@
 
 extern void fatal(error_t e);
 extern char *filename;
-#include <unistd.h>
 
 #define DEF_ERRMSG
 #include "error.h"
@@ -29,11 +25,7 @@ extern char *filename;
 int error;
 int exitCode = 0;  /* Global exit code: 0=success, 1=errors occurred */
 
-#ifdef CPM
-static char errbuf[80];
-#else
 static char errbuf[128];
-#endif
 
 void
 gripe(error_t errcode)
@@ -46,6 +38,18 @@ gripe(error_t errcode)
     write(2, errbuf, p - errbuf);
     error = errcode;
     exitCode = 1;
+}
+
+/*
+ * A warning is a diagnostic that does not fail the compile.  The code
+ * is allowed; the source should hear about it anyway.  It shares the
+ * error buffer and the filename:line prefix.
+ */
+void
+warn(char *msg)
+{
+    char *p = fmtstr(errbuf, "%s:%d: warning: %s\n", filename, lineno, msg);
+    write(2, errbuf, p - errbuf);
 }
 
 /*

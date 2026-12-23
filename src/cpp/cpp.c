@@ -7,13 +7,9 @@
  * Uses lex.c for tokenization, io.c for file handling,
  * and macro.c for macro processing.
  */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "sys.h"
 #include "cpp.h"
-#include <fcntl.h>
-#include <unistd.h>
-#ifndef CCC
+#ifdef __GNUC__
 #include <sys/wait.h>
 #endif
 
@@ -30,17 +26,13 @@ char *curFile;
 int lineNo;
 char exitCode = 0;
 char noLineMarkers = 0;  /* -N flag: suppress LINENO/NEWLINE in .x */
-static char idFile[CPMPATHLEN]; /* the sidecar's name */
+static char idFile[128]; /* the sidecar's name */
 #ifdef DEBUG
 short verbose;
 #endif
 
 /* Include path list */
-#ifdef CPM
-#define MAX_INCLUDES 16
-#else
 #define MAX_INCLUDES 32
-#endif
 char *includePaths[MAX_INCLUDES];
 unsigned char numIncludes = 0;
 
@@ -68,7 +60,11 @@ errout(char *buf)
 int
 opcreat(char *file)
 {
+#ifdef linux
+    int fd = creat(file, 0600);	/* host: no group bits - the ls gitignore marker */
+#else
     int fd = creat(file, 0644);
+#endif
     if (fd < 0) {
         char buf[140];
         fmtstr(buf, "cannot create: %s\n", file);
@@ -101,7 +97,7 @@ usage(void)
     errout("  -h             Show this help\n");
 #ifdef DEBUG
     errout("  -v <mask>      Set verbosity (hex bitmask)\n");
-#ifndef CCC
+#ifdef __GNUC__
     {
         int i;
         for (i = 0; vopts[i]; i++) {
@@ -167,7 +163,16 @@ process(char *sourcefile)
     emitToken(E_O_F);
 }
 
-char lexFile[CPMPATHLEN];
+#ifdef CPM
+/*
+ * The .x name is an 8.3 base plus ".x"; the driver never hands CPP a
+ * directory.  Thirty-two is the smallest that holds a drive prefix and
+ * the extension, and the 96 bytes are charged to every pass0 on CP/M.
+ */
+char lexFile[32];
+#else
+char lexFile[128];
+#endif
 #ifndef CPM
 /*
  * The .i name.  Only -p and -E use it, and both of those hand over to
@@ -176,7 +181,7 @@ char lexFile[CPMPATHLEN];
  * reads is a hundred and twenty-eight bytes off the heap, and the heap
  * is what decides whether a source compiles on the 64K machine.
  */
-char ppFile[CPMPATHLEN];
+char ppFile[128];
 #endif
 
 int
@@ -266,7 +271,7 @@ main(int argc, char **argv)
     fmtstr(idFile, "%s.nam", outbase);
 
 #ifdef DEBUG
-#ifndef CCC
+#ifdef __GNUC__
     if (verbose) {
         int j = 0;
 
@@ -324,7 +329,7 @@ main(int argc, char **argv)
      * a process on a debugging aid.  Run xdump over the .x by hand
      * there - it is the same program with the same arguments.
      */
-#ifndef CCC
+#ifdef __GNUC__
     if (ppOutput) {
         int pid = fork();
         if (pid == 0) {

@@ -12,7 +12,9 @@
  * byte at a time.  Those are the patterns here.
  */
 
-#define WINDOW	16			/* lines held for matching */
+#define WINDOW	65			/* lines held for matching: 64 of
+					 * lookahead plus one slot of slack, so
+					 * a rule may grow its match by one line */
 
 /*
  * How long a KEY can be - not a line.  The rules match against keys,
@@ -80,7 +82,7 @@ struct line {
 #define R_CALL	(R_A | R_BC | R_DE | R_HL | R_F)
 
 /* peep.c */
-extern struct line win[WINDOW];
+extern struct line *win;	/* the window head, a pointer into winbuf */
 extern int nwin;					/* lines currently in the window */
 extern int verbose;
 extern void delline(int i, int n);
@@ -93,7 +95,33 @@ extern int reads(char *insn);
 extern int writes(char *insn);
 extern int isdead(int reg, int from);
 extern int isbranch(char *insn);
+extern int branchoffset(char *insn, int *off);
 extern int memok(char *p);
+extern void mnemof(char *insn, char *buf, int n);
+extern char *operof(char *insn);
+extern char *oper2(char *op);
+
+/* value.c */
+struct vstate {
+	unsigned short r[7];	/* A B C D E H L: value number, 0 = unknown */
+	unsigned char c;		/* carry: 0 unknown, 1 clear, 2 set */
+};
+#define VA 0
+#define VB 1
+#define VC 2
+#define VD 3
+#define VE 4
+#define VH 5
+#define VL 6
+extern struct vstate vbase;
+extern void vinit(struct vstate *s);
+extern void vreset(struct vstate *s);
+extern void vnext(struct vstate *s, char *insn);
+extern int viszero(struct vstate *s, int idx);
+extern int visclear(struct vstate *s);
+extern int vredundant(struct vstate *s, char *insn);
+extern int vnumber(char *p, int *out);
+extern int vpairconst(struct vstate *s, int hi, int lo, int n);
 
 /* rules.c */
 extern int applyrules(void);

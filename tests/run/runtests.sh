@@ -74,7 +74,7 @@ for t in $tests; do
 		gcc -w -m32 -std=gnu89 -DRT_NATIVE -o "$bin" "$src" >"$log" 2>&1 || built=no
 		;;
 	ccc)
-		(cd "$work" && "$CCC" $CCCFLAGS -DRT_CCC -o "$bin" -I"$here" "$src") >"$log" 2>&1 ||
+		(cd "$work" && "$CCC" $CCCFLAGS -DRT_CCC -lfloat -o "$bin" -I"$here" "$src") >"$log" 2>&1 ||
 			built=no
 		;;
 	esac

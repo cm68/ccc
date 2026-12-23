@@ -28,21 +28,22 @@ VCPM = os.environ.get("VCPM", os.path.expanduser("~/bin/vcpm"))
 # name, source dir, C sources, asm sources, libraries in link order
 COMPS = [
     ("pass0", "cpp",
-     ["cpp.c", "lex.c", "io.c", "macro.c", "kw.c", "emit.c", "util.c",
-      "kwtab.c", "lexdata.c", "tdsrc.c", "cfold.c", "knr.c", "norm.c",
-      "filtutil.c"],
-     [], ["LIBCCC.A", "LIBCPM.A"]),
+     ["arena.c", "cfold.c", "cpp.c", "emit.c", "filtutil.c", "flt.c",
+      "io.c", "knr.c", "kw.c", "kwtab.c", "lex.c", "lexdata.c", "macro.c",
+      "norm.c", "normdecl.c", "normdec2.c", "tdsrc.c", "util.c"],
+     ["asmkw.s"], ["LIBCCC.A", "LIBCPM.A"]),
     ("c0", "pass1",
-     ["pass1.c", "error.c", "lexread.c", "fold.c", "pfx.c", "post.c",
-      "name.c", "init.c", "istream.c", "eutil.c", "expr.c", "parse.c",
-      "pblock.c", "pstmt2.c", "swcnt.c", "decl.c", "type.c", "tparse.c",
-      "declare.c", "outast.c", "outh.c", "outfn.c", "regalloc.c", "util.c"],
+     ["decl.c", "declprs.c", "declare.c", "error.c", "eutil.c", "expr.c",
+      "fold.c", "init.c", "istream.c", "lexread.c", "name.c", "outast.c",
+      "outfn.c", "outh.c", "parse.c", "pass1.c", "pblock.c", "pfx.c",
+      "post.c", "pstmt2.c", "regalloc.c", "skip.c", "swcnt.c", "tparse.c",
+      "type.c", "util.c"],
      [], ["LIBCCC.A", "LIBCPMP.A"]),
     ("c1", "pass2",
-     ["pass2.c", "astio.c", "parseast.c", "expr.c", "rewrite.c", "lower.c",
-      "rules.c", "ruleidx.c"],
+     ["astio.c", "expr.c", "label.c", "lower.c", "match.c", "parseast.c",
+      "pass2.c", "rewrite.c", "rules.c", "ruleidx.c"],
      [], ["LIBCCC.A", "LIBCPMP.A"]),
-    ("peep", "peep", ["peep.c", "regs.c", "rules.c", "pool.c"], [],
+    ("peep", "peep", ["peep.c", "regs.c", "rules.c", "pool.c", "value.c"], [],
      ["LIBCCC.A", "LIBCPM.A"]),
     ("asz", "tools", ["asm.c", "asmz80.c", "asz.c", "wsobj.c"], [],
      ["LIBCCC.A", "LIBCPM.A"]),
@@ -172,7 +173,7 @@ def build(dist, outdir):
     for comp, src, sources, asms, libs in COMPS:
         log("==== %s (compiler %s) ====" % (comp, dist))
         d = stage(comp, src, dist)
-        if compile_sources(d, sources) != 0:
+        if compile_sources(d, sources + asms) != 0:
             log("COMPILE FAIL " + comp); return 1
         objs = [s[:-2] + ".o" for s in sources] + [a[:-2] + ".o" for a in asms]
         if link(d, objs, libs, comp.upper() + ".NEW") != 0:

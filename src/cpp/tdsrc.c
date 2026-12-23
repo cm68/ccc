@@ -7,6 +7,7 @@
  */
 #include "cpp.h"
 #include "lexeme.h"
+#include "flt.h"
 
 /* cpp.c: the lexer the enum layer draws from */
 extern void lex_get(struct token *);
@@ -180,11 +181,14 @@ struct tdent {
 	struct tdent *next;
 };
 static struct tdent *tdefs;
+static char *tdfloat, *tddouble;	/* interned, for the marker */
 
 /*
  * One set of split arrays per live expansion.  Depth grows only
  * through a typedef inside a declarator of another typedef's use,
  * and one more for the K&R parameter line a terminator can begin.
+ * A typedef met after a comma at the same level is a sibling, not a
+ * nested use, and expand() loops over it rather than recursing.
  */
 #define MAXDEPTH 3
 static struct tokarray pres[MAXDEPTH], posts[MAXDEPTH];
@@ -483,6 +487,7 @@ expand(struct tdent *e, struct token *t, struct tokarray *sink)
 	post = &posts[xdepth];
 	xdepth++;
 
+emit:
 	sinkn(sink, e->spec, e->nspec);
 	for (;;) {
 		if (!have)
@@ -543,8 +548,19 @@ expand(struct tdent *e, struct token *t, struct tokarray *sink)
 				have = 1;
 				continue;
 			}
-			expand(e2, t, sink);
-			break;
+			/*
+			 * Another typedef's declarators at the same
+			 * level, not a nested use: "UINT8 a, UINT16 b"
+			 * is one declaration, and a typedef name is only
+			 * syntax that expands away here.  Switch the
+			 * active entry and go back for its spec instead
+			 * of recursing, so a prototype's parameter list
+			 * can name as many typedef'd types as it has
+			 * room for - and so the second spec is one jump,
+			 * not a second copy of the expansion.
+			 */
+			e = e2;
+			goto emit;
 		}
 		/* a type keyword or anything else: not our list */
 		sink1(sink, t);
@@ -565,6 +581,25 @@ static struct token tdcur;
 static unsigned char aftertag;
 
 static void capture2(struct token *t);
+
+/*
+ * Is this typedef's base spec a long?  Only `typedef long float;` (and
+ * the same for double) is the float.h switch; an ordinary program may
+ * also write `typedef struct ... float;` or `typedef struct ... double;`
+ * and keep using the words as ordinary identifiers.  The marker makes
+ * the type a 32-bit long, so it is only valid when the underlying spec
+ * actually named long.
+ */
+static int
+tdlongspec(struct tokarray *a)
+{
+	int i;
+
+	for (i = 0; i < a->count; i++)
+		if (a->buf[i].type == LONG)
+			return 1;
+	return 0;
+}
 
 static void
 capture(struct token *t)
@@ -632,7 +667,26 @@ capture2(struct token *t)
 		}
 		e = (struct tdent *)permalloc(sizeof(*e));
 		e->name = name.v.name;
-		e->spec = keep(&tdspec, &e->nspec);
+		if ((name.v.name == tdfloat || name.v.name == tddouble) &&
+		    tdlongspec(&tdspec)) {
+			/*
+			 * "typedef long float;" is the switch.  The
+			 * underlying type is the representation and is
+			 * replaced by a marker the walker can see; the
+			 * emitter spells it LONG again.
+			 */
+			struct token *m =
+			    (struct token *)permalloc(sizeof(*m));
+
+			m->type = name.v.name == tdfloat ? FLOAT : DOUBLE;
+			m->v.numeric = 0;
+			m->lineno = name.lineno;
+			m->filename = name.filename;
+			e->spec = m;
+			e->nspec = 1;
+			flt_active = 1;
+		} else
+			e->spec = keep(&tdspec, &e->nspec);
 		e->pre = keep(&pres[0], &e->npre);
 		e->post = keep(&posts[0], &e->npost);
 		/*
@@ -682,6 +736,19 @@ srcget(struct token *out)
 				} else if (tdcur.type == SYM &&
 				    (m = tdfind(tdcur.v.name)) != 0) {
 					expand(m, &tdcur, 0);
+					/*
+					 * expand() sinks the declaration's
+					 * terminator and leaves tdcur on it.
+					 * The body loop would emit it a second
+					 * time - the stray ';' an anonymous
+					 * struct array grew after a typedef'd
+					 * member.  Step past it.  The
+					 * initializer fast path returns on
+					 * ASSIGN instead, and the rest of that
+					 * declaration must still stream.
+					 */
+					if (tdcur.type == SEMI)
+						tdpull(&tdcur);
 					continue;
 				}
 				pend_push(&tdq, &tdcur);
@@ -740,6 +807,8 @@ tdinit(void)
 {
 	int i;
 
+	tdfloat = intern("float");
+	tddouble = intern("double");
 	eqn = eqr = 0;
 	pend_setup(&tdq, 16);
 	tarr_setup(&tdspec, 8);

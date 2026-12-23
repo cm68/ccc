@@ -2,12 +2,16 @@
  * astio.c - AST file I/O
  */
 #include "pass2.h"
+#include "expr.h"
 #include "lexeme.h"
+#include "sys.h"
 #include <stdarg.h>
-#include <string.h>
-#include <unistd.h>
+#include <errno.h>
+#ifdef DEBUG
 #include <stdio.h>
-#include <fcntl.h>
+#endif
+
+extern int errno;
 
 #ifdef DEBUG
 #include "debug.h"
@@ -28,19 +32,27 @@ static int pushback = -1;
  * real spellings and never knows the ids existed.
  */
 static int nidfd = -1;
+static long nid2off = -1;	/* file offset of c0's statics section */
 
 /*
- * Sidecar seeks bypass lseek's _fdpos tracking on the Z80: this fd
- * is only ever read at seeked positions, nothing asks where it is,
- * and lseek would drag 600 bytes of position machinery into c1.
+ * Sidecar seeks use the bare syscall rather than lseek: this fd is
+ * only ever read at seeked positions, nothing asks where it is, and
+ * lseek - which reads the position back from the kernel and splits a
+ * displacement too big for a word - has no business in c1.  What the
+ * call returns is the new position now, not 0; nothing here wants
+ * either.
  */
 #ifdef CCC
-extern int seekraw();
+extern long seekraw(int, unsigned, int);
 #define NSEEK(fd, off) seekraw(fd, (int)(off), 0)
+#define NTELL(fd) seekraw(fd, 0, 1)
 #else
 #define NSEEK(fd, off) lseek(fd, (long)(off), 0)
+#define NTELL(fd) lseek(fd, (long)0, 1)
 #endif
 
+
+/* prototypes for functions defined below */
 void
 nidopen(char *f1)
 {
@@ -53,8 +65,20 @@ nidopen(char *f1)
 	 * filename.  The big-frame layout bug is pass1's to fix; this
 	 * buffer has no reason to be on the stack at all.
 	 */
-	static char nf[256];
+#ifdef CPM
+	/*
+	 * CP/M names are 8.3; the driver hands us the .nam path, never a
+	 * directory tree.  Thirty-two is the smallest that holds a drive
+	 * prefix plus 8.3, and the 96 bytes are charged to every c1 on
+	 * the target.
+	 */
+	static char nf[32];
+#else
+	static char nf[128];
+#endif
+	unsigned char two[2], c;
 	char *dot;
+	int i;
 
 	/*
 	 * base.ast -> base.nam.  Cut at the LAST dot rather than
@@ -71,21 +95,36 @@ nidopen(char *f1)
 	if (dot)
 		strcpy(dot, ".nam");
 	nidfd = open(nf, O_RDONLY);
+	nid2off = -1;
+	if (nidfd < 0)
+		return;
+	/*
+	 * c0 appends a second section - count + the interned statics'
+	 * @-forms - after pass0's names.  Find it once here: read the
+	 * count, skip the offsets and score bitmap, then walk the N
+	 * NUL-terminated names.  The position after that walk is the
+	 * second section's count.
+	 */
+	if (read(nidfd, (char *)two, 2) == 2) {
+		int n = two[0] | (two[1] << 8);
+		NSEEK(nidfd, 2 + 2 * n + (n + 7) / 8);
+		for (i = 0; i < n; i++)
+			while (read(nidfd, (char *)&c, 1) == 1 && c)
+				;
+		nid2off = NTELL(nidfd);
+	}
 }
 
 /*
- * Fetch a spelling.  The read overshoots into the following names;
- * the first NUL marks the end.
+ * The tail both name readers share: read up to size-1 bytes and stop
+ * at the terminator, which the sidecar's names always carry.  A read
+ * that overshoots into the next name is cut here.
  */
-void
-nidname(unsigned short id, char *buf, int size)
+static void
+nidtail(char *buf, int size)
 {
-	unsigned char two[2];
 	int n, i;
 
-	NSEEK(nidfd, 2 + 2 * (id - 1));
-	read(nidfd, (char *)two, 2);
-	NSEEK(nidfd, two[0] | (two[1] << 8));
 	n = read(nidfd, buf, size - 1);
 	for (i = 0; i < n; i++)
 		if (!buf[i])
@@ -94,9 +133,45 @@ nidname(unsigned short id, char *buf, int size)
 }
 
 /*
- * Replace every @id with its spelling, in place.  Anything else
- * passes through untouched: synthetics (L%d, str%d) and plain-mode
- * names never contain '@'.
+ * Fetch a spelling.  The offset table gives the name's position; the
+ * read overshoots into the following names and nidtail cuts it.
+ */
+void
+nidname(unsigned short id, char *buf, int size)
+{
+	unsigned char two[2];
+
+	NSEEK(nidfd, 2 + 2 * (id - 1));
+	read(nidfd, (char *)two, 2);
+	NSEEK(nidfd, two[0] | (two[1] << 8));
+	nidtail(buf, size);
+}
+
+/*
+ * Fetch the id-th interned name (1-based, in c0's spill order).  No
+ * offset table - the names are NUL-terminated and scanned.  Statics are
+ * few, so the byte-at-a-time walk is fine.
+ */
+void
+nidname2(unsigned short id, char *buf, int size)
+{
+	unsigned char c;
+	int k;
+
+	if (nidfd < 0 || nid2off < 0)
+		return;
+	NSEEK(nidfd, nid2off + 2);	/* past the section-2 count */
+	for (k = 0; k < (int)id - 1; k++)
+		while (read(nidfd, (char *)&c, 1) == 1 && c)
+			;
+	nidtail(buf, size);
+}
+
+/*
+ * Expand every @id in name to its spelling, into a static buffer, and
+ * return the result - or name itself if there is nothing to expand.
+ * Anything else passes through untouched: synthetics (L%d, str%d) and
+ * plain-mode names never contain '@'.
  *
  * EVERY one.  This used to expand the first and stop, which was
  * enough while a name held at most one - "_@4" for a global, "@6" for
@@ -111,21 +186,25 @@ nidname(unsigned short id, char *buf, int size)
  * overwrite the text still to be read.  Static, not a frame local -
  * see the note on nidopen above.
  */
-void
-nidxp(char *buf, int size)
+char *
+namex(char *name)
 {
-	static char xbuf[128];
+#ifdef CPM
+	static char xbuf[48];
+#else
+	static char xbuf[64];
+#endif
 	char *s, *d, *end;
 	unsigned short id;
 
 	if (nidfd < 0)
-		return;
-	for (s = buf; *s && *s != '@'; s++)
+		return name;
+	for (s = name; *s && *s != '@'; s++)
 		;
 	if (!*s)
-		return;			/* nothing to expand */
+		return name;		/* nothing to expand */
 
-	s = buf;
+	s = name;
 	d = xbuf;
 	end = xbuf + sizeof(xbuf) - 1;
 	while (*s && d < end) {
@@ -141,15 +220,96 @@ nidxp(char *buf, int size)
 		}
 	}
 	*d = 0;
-	for (s = xbuf, d = buf; *s && size > 1; size--)
-		*d++ = *s++;
-	*d = 0;
+	return xbuf;
+}
+
+/*
+ * namex into buf, in place and bounded by size.  The function name is
+ * expanded this way - it stays in its static buffer, spelling and all,
+ * because the label and the epilogue both print it.
+ */
+void
+nidxp(char *buf, int size)
+{
+	char *x = namex(buf);
+
+	if (x != buf) {
+		char *s = x, *d = buf;
+		for (; *s && size > 1; size--)
+			*d++ = *s++;
+		*d = 0;
+	}
+}
+
+/*
+ * Spell a symbol name.  The id rides the char* name field of a
+ * SYM/SYMREF and the kind its nored high bits (expr.h NK_*): a global
+ * gets the underscore, a static is the one compound form c0 interned
+ * (nidname fetches its @id-form, namex expands the function id inside
+ * it), a string/label is spelled from the id alone.
+ */
+char *
+symname(int kind, char *nameid)
+{
+	static char buf[32];
+	static char tmp[24];
+	unsigned short id = (unsigned short)(int)nameid;
+
+	switch (kind) {
+	case NK_GLOBAL:
+		if (nidfd < 0)
+			return "";
+		buf[0] = '_';
+		nidname(id, buf + 1, sizeof(buf) - 1);
+		return buf;
+	case NK_LOCAL:
+		if (nidfd < 0)
+			return "";
+		nidname(id, buf, sizeof(buf));
+		return buf;
+	case NK_STATIC:
+		if (nidfd < 0 || nid2off < 0)
+			return "";
+		nidname2(id, tmp, sizeof(tmp));	/* _@func.N */
+		return namex(tmp);		/* _func.N */
+	case NK_STRING:
+		fmtstr(buf, "str%d", id);
+		return buf;
+	case NK_LABEL:
+		fmtstr(buf, "L%d", id);
+		return buf;
+	}
+	return "";
+}
+
+/*
+ * Every write to the assembly output is checked.
+ *
+ * A full filesystem fails the write with ENOSPC and nothing above it
+ * looks: c1 used to exit zero with a truncated .s, and the driver
+ * went on to assemble and link whatever had arrived.  Fail here,
+ * while the reason still names the write and not the code.
+ */
+static void
+outfailed(void)
+{
+	errout(errno == ENOSPC ?
+	    "c1: no space left on device\n" :
+	    "c1: cannot write output file\n");
+	exit(1);
+}
+
+static void
+outbytes(char *p, int n)
+{
+	if (write(outfd, p, n) != n)
+		outfailed();
 }
 
 void
 out(char *s)
 {
-	write(outfd, s, strlen(s));
+	outbytes(s, strlen(s));
 }
 
 /*
@@ -174,7 +334,7 @@ outf(char *fmt, ...)
 			continue;
 		}
 		if (p > q)
-			write(outfd, q, p - q);
+			outbytes(q, p - q);
 		p++;
 		if (*p == 's')
 			out(va_arg(ap, char *));
@@ -186,14 +346,14 @@ outf(char *fmt, ...)
 		q = p;
 	}
 	if (p > q)
-		write(outfd, q, p - q);
+		outbytes(q, p - q);
 	va_end(ap);
 }
 
 void
 outc(char c)
 {
-	write(outfd, &c, 1);
+	outbytes(&c, 1);
 }
 
 /*
@@ -207,7 +367,7 @@ outd(int n)
 {
 	char buf[12];
 	register char *p = buf + 11;
-	int neg;
+	unsigned char neg;
 
 	/*
 	 * Both builds must SPELL a word the same way, or the self-built
@@ -264,7 +424,11 @@ outu(int n)
  * batched - a write per character is a syscall per character, and
  * under the simulator those are the whole bill.
  */
-static char cxbuf[128];
+#ifdef CPM
+static char cxbuf[48];
+#else
+static char cxbuf[64];
+#endif
 static int cxn;
 
 void
@@ -272,7 +436,7 @@ cxput(char c)
 {
 	cxbuf[cxn++] = c;
 	if (cxn == sizeof(cxbuf)) {
-		write(outfd, cxbuf, cxn);
+		outbytes(cxbuf, cxn);
 		cxn = 0;
 	}
 }
@@ -332,7 +496,7 @@ copyxp(void)
 		cxput('@');
 	}
 	if (cxn)
-		write(outfd, cxbuf, cxn);
+		outbytes(cxbuf, cxn);
 }
 
 void
@@ -343,7 +507,7 @@ copyinit(void)
 
 	if (nidfd < 0) {
 		while ((n = read(in2fd, buf, sizeof(buf))) > 0)
-			write(outfd, buf, n);
+			outbytes(buf, n);
 	} else {
 		copyxp();
 	}
@@ -455,7 +619,6 @@ readS(char *buf, int size)
 	buf[keep] = 0;
 	while (over-- > 0)		/* the rest still has to come off */
 		read(infd, &waste, 1);
-	nidxp(buf, size);
 #ifdef DEBUG
 	if (VERBOSE(V_IO))
 		fprintf(stderr, "readS: \"%s\" (len=%d)\n", buf, len);

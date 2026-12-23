@@ -71,7 +71,7 @@ stream.
 - **`NUMBER`** is a spelled integer literal; pass1 types it by magnitude.
 - **`INUMBER`** is a number `cpp` *folded* from a construct that C types as
   `int` — `sizeof`, today — so pass1 must type it `int` too, not by magnitude.
-  Same 4-byte record. Code 23 was `FNUMBER` before floating point was removed.
+  Same 4-byte record. Float constants are scanned internally as `FNUMBER` and emitted as `LNUMBER` in the `float.s` long format.
 - **`LNUMBER`** is a literal the source spelled with an `L` suffix. That suffix
   is the only thing that can make a constant long: everything downstream sizes
   a constant by how big it is, so `5L` was a byte and passing one to a function
@@ -139,11 +139,10 @@ constants into the macro table so their uses emit as `NUMBER`, and dissolves
 each typedef by composing the use-site declarator into the typedef's hole.
 † `CONST`/`VOLATILE` are **never emitted** (silently dropped in `emit.c`).
 ‡ `SIZEOF_KW` is normalized to `SIZEOF` (91) on emission.
-§ 130 and 131 held `FLOAT` and `DOUBLE`. ccc has no floating point, and
-`float`/`double` are deliberately not reserved words so a program can typedef
-them. The numbers stay **vacant rather than reused**: `token_props` is a
-positional table and `.x` streams carry these codes, so renumbering would
-silently reinterpret both.
+§ 130 and 131 are internal `FLOAT` and `DOUBLE` type markers. They are
+never emitted; the typedef layer creates them for `typedef long float` and
+`typedef long double` (as `<float.h>` supplies), and the emitter writes them
+as `LONG`. `float` and `double` remain ordinary identifiers.
 
 ## 3. Payload encodings
 
@@ -165,7 +164,7 @@ actually writes is the id form, §3.4.
 ```
 
 All three carry a 32-bit integer value; they differ only in how pass1 must
-type it (see §2). There is no floating-point payload.
+type it (see §2). Float constants use the same 4-byte `float.s` long representation.
 
 ### 3.3 Length-prefixed byte payloads — `STRING`, `ASMSTR`
 

@@ -87,8 +87,9 @@ A single ASCII character after most opcodes, giving the operand/result type.
 
 Anything address-valued — pointer, array, or function — emits `s`, whatever its
 element size says: the value is a 16-bit address. There are **no `f`/`d`
-suffixes**; ccc has no floating point. (`format.h`'s `widthName()` still spells
-`p`, `f`, and `d` for historical dumps, but `typeSfx` never emits them.)
+suffixes**; float and double are represented as 32-bit `l`/`L` longs. (`format.h`'s
+`widthName()` still spells `p`, `f`, and `d` for historical dumps, but `typeSfx`
+never emits them.)
 
 ---
 

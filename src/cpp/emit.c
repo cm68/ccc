@@ -3,10 +3,8 @@
  *
  * Binary .x format - all data as raw bytes (no hex encoding)
  */
-#include <stdlib.h>
-#include <string.h>
+#include "sys.h"
 #include "cpp.h"
-#include <unistd.h>
 
 /* Global file descriptor */
 char lexFd = -1;
@@ -303,6 +301,8 @@ emit1tok(struct token *t)
             emitToken(SIZEOF);
         else if (t->type == CONST || t->type == VOLATILE)
             ;  /* Skip const/volatile - not supported */
+        else if (t->type == FLOAT || t->type == DOUBLE)
+            emitToken(LONG);        /* the four-byte representation */
         else
             emitToken(t->type);
     } else switch (t->type) {
@@ -320,6 +320,7 @@ emit1tok(struct token *t)
         emit4(INUMBER, (unsigned long)t->v.numeric);
         break;
     case LNUMBER:
+    case FNUMBER:
         emitLNumber(t->v.numeric);
         break;
     case STRING:

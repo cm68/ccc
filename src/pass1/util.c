@@ -3,11 +3,15 @@
  * these are mostly prime candidates for assembly code
  */
 
+#include "p1sys.h"
+#include <errno.h>
+#ifdef DEBUG
 #include <stdarg.h>
-#include <string.h>
 #include <stdio.h>
-#include <unistd.h>
+#endif
 #include "libutil.h"
+
+extern int errno;
 
 extern char *nameOf(unsigned short id);	/* lexread.c */
 
@@ -59,7 +63,7 @@ staticName(char *buf, unsigned short id, unsigned short fid,
 	return fmtstr(fmtstr(buf, "_%s", nameOf(fid)), ".%d", sid - 1);
 }
 
-#ifndef CCC
+#ifdef __GNUC__
 char patspace[PSIZE];
 
 char *
@@ -198,12 +202,36 @@ fdputs(unsigned char fd, char *s)
 }
 #endif
 
+/*
+ * Every output write is checked.  A full filesystem answers ENOSPC
+ * and c0 used to ignore it, handing c1 a truncated AST or assembly
+ * stream; the failure then surfaced in the wrong pass, naming the
+ * source instead of the write.
+ */
+static void
+outfailed(void)
+{
+	char *m = errno == ENOSPC ?
+		"c0: no space left on device\n" :
+		"c0: cannot write output file\n";
+
+	write(2, m, strlen(m));
+	exit(1);
+}
+
+static void
+outbytes(int fd, char *p, int n)
+{
+	if (write(fd, p, n) != n)
+		outfailed();
+}
+
 /* Binary AST emission helpers */
 extern unsigned char astFd;
 
 void emit1(unsigned char b)
 {
-	write(astFd, &b, 1);
+	outbytes(astFd, (char *)&b, 1);
 }
 
 void emit2(unsigned short w)
@@ -211,7 +239,7 @@ void emit2(unsigned short w)
 	unsigned char buf[2];
 	buf[0] = w & 0xff;
 	buf[1] = (w >> 8) & 0xff;
-	write(astFd, buf, 2);
+	outbytes(astFd, (char *)buf, 2);
 }
 
 /*
@@ -232,14 +260,14 @@ void emit4(unsigned long l)
 	buf[2] = l & 0xff;
 	buf[3] = (l >> 8) & 0xff;
 #endif
-	write(astFd, buf, 4);
+	outbytes(astFd, (char *)buf, 4);
 }
 
 void emitN(char *s, unsigned char len)
 {
 	emit1(len);
 	if (len > 0)
-		write(astFd, s, len);
+		outbytes(astFd, s, len);
 }
 
 void emitS(char *s)
@@ -247,11 +275,149 @@ void emitS(char *s)
 	emitN(s, strlen(s));
 }
 
+/*
+ * Interning: the full @id-form name -> a single id, so c1 carries a
+ * 2-byte id instead of a strdup'd string.  Only c0 sees a whole name:
+ * pass0 tokenizes each identifier separately, so a static's "_@4.@6"
+ * is assembled here and nowhere else.  Linear table - a file has a few
+ * hundred distinct names and this runs once per name.
+ *
+ * The table is galloc'd, not static: c0's heap is what is left of 64k
+ * after the image, and a six-kilobyte .bss wedge of this would be six
+ * kilobytes the symbol table cannot use.  A one-shot allocation from
+ * the heap instead rides alongside the symbol table and returns it all
+ * at exit.
+ */
+#define ITMAX0  16
+#define ITBUF0  176
+
+struct iblock {
+    struct iblock *next;
+    unsigned short max;     /* entries in this block */
+    unsigned short n;       /* entries used */
+    unsigned short used;    /* name bytes used */
+    unsigned short bufsz;
+};
+
+static struct iblock *ithead;
+static struct iblock *ittail;
+static unsigned short nicnt;
+
+extern char *galloc(unsigned int size);	/* error.c: calloc, fatal on OOM */
+
+#define ITIDS(b)    ((unsigned short *)((char *)(b) + sizeof(struct iblock)))
+#define ITOFFS(b)   ((unsigned short *)((char *)(b) + sizeof(struct iblock) + 2 * (b)->max))
+#define ITBYTES(b)  ((char *)(b) + sizeof(struct iblock) + 4 * (b)->max)
+
+/*
+ * A block of entries and their name bytes, one allocation.  Blocks are
+ * chained rather than a single table grown by copying: the copy holds
+ * the old table and the new at once, and on the machine that is the
+ * allocation that does not fit.  A lookup walks the chain - there are
+ * a few blocks, and the walk is once per emitted static.
+ */
+static struct iblock *
+itblock(unsigned short need)
+{
+    struct iblock *b;
+
+    b = (struct iblock *)galloc(sizeof(struct iblock) + 4 * ITMAX0 +
+        (need > ITBUF0 ? need : ITBUF0));
+    b->next = 0;
+    b->max = ITMAX0;
+    b->bufsz = (need > ITBUF0 ? need : ITBUF0);
+    if (ittail)
+        ittail->next = b;
+    else
+        ithead = b;
+    ittail = b;
+    return b;
+}
+
+unsigned short
+intern(char *name)
+{
+    struct iblock *b;
+    unsigned short i, len;
+
+    for (b = ithead; b; b = b->next)
+        for (i = 0; i < b->n; i++)
+            if (strcmp(ITBYTES(b) + ITOFFS(b)[i], name) == 0)
+                return ITIDS(b)[i];
+    len = strlen(name) + 1;
+    b = ittail;
+    if (!b || b->n >= b->max || b->used + len > b->bufsz)
+        b = itblock(len);
+    ITOFFS(b)[b->n] = b->used;
+    strcpy(ITBYTES(b) + b->used, name);
+    b->used += len;
+    ITIDS(b)[b->n] = ++nicnt;
+    b->n++;
+    return nicnt;
+}
+
+/*
+ * Append the interned names to pass0's .nam as a second section: count
+ * (M) + the NUL-terminated static @id-forms, one per interned id in
+ * order.  c1 scans it for the NK_STATIC id.  Appending is far cheaper
+ * than rewriting the .nam in place (its offset array + score bitmap
+ * would all shift), and the whole thing is skipped when a file has no
+ * statics.
+ */
+void
+namWrite(char *o1)
+{
+	static char nf[128];
+	unsigned char two[2];
+	struct iblock *b;
+	int n, fd, i;
+
+	if (!nicnt)
+		return;
+	strcpy(nf, o1);
+	n = strlen(nf);
+	strcpy(nf + n - 3, "nam");	/* base.ast -> base.nam */
+	fd = open(nf, 1);		/* O_WRONLY, no truncation */
+	if (fd < 0)
+		outfailed();
+	lseek(fd, 0, SEEK_END);
+	two[0] = nicnt & 0xff;
+	two[1] = (nicnt >> 8) & 0xff;
+	outbytes(fd, (char *)two, 2);
+	for (b = ithead; b; b = b->next)
+		for (i = 0; i < b->n; i++)
+			outbytes(fd, ITBYTES(b) + ITOFFS(b)[i],
+			    strlen(ITBYTES(b) + ITOFFS(b)[i]) + 1);
+	close(fd);
+}
+
 /* raw bytes, no length prefix - caller emits the count */
 void emitRaw(char *s, unsigned short len)
 {
 	if (len > 0)
-		write(astFd, s, len);
+		outbytes(astFd, s, len);
+}
+
+/*
+ * Position control for the .ast being written.  A count that is only
+ * known when its block or function ends is written as a placeholder
+ * and filled in from here; the file is a plain seekable file and the
+ * writes are raw.
+ */
+long
+astTell(void)
+{
+	return lseek(astFd, 0L, SEEK_CUR);
+}
+
+void
+astPut1(long off, unsigned char v)
+{
+	long save = astTell();
+
+	lseek(astFd, off, SEEK_SET);
+	outbytes(astFd, (char *)&v, 1);
+	lseek(astFd, save, SEEK_SET);
 }
 
 /* Assembly output helpers - write to asmFd */
@@ -259,13 +425,13 @@ extern unsigned char asmFd;
 
 void asmStr(char *s)
 {
-	write(asmFd, s, strlen(s));
+	outbytes(asmFd, s, strlen(s));
 }
 
 void asmLine(char *s)
 {
 	asmStr(s);
-	write(asmFd, "\n", 1);
+	outbytes(asmFd, "\n", 1);
 }
 
 void asmLabel(char *name)
@@ -292,7 +458,7 @@ isPrintable(unsigned char c)
 	return c >= 0x20 && c <= 0x7e && c != '"' && c != '\\';
 }
 
-char asciibuf[128];
+char asciibuf[64];
 /*
  * Emit a string as .db with ASCII literals and hex for non-printable.
  * Groups printable chars up to 60, breaks on non-printable.

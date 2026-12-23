@@ -60,11 +60,12 @@ ZCC_ASMEXT = s
 #
 SIZEDIR = sizecheck-$(ZCC)
 
-SOURCES = pass2.c astio.c parseast.c expr.c rewrite.c lower.c rules.c \
-	ruleidx.c
+SOURCES = astio.c expr.c label.c lower.c match.c parseast.c pass2.c \
+	rewrite.c rules.c ruleidx.c
 OBJECTS = $(SOURCES:.c=.o)
 
-HEADERS = pass2.h expr.h opcodes.h rules.h
+HEADERS = astops.h expr.h format.h label.h lexeme.h lexops.h \
+	libutil.h match.h null.h opcodes.h pass2.h rules.h sys.h
 
 ifeq ($(DEFINES),-DDEBUG)
 DBGFILES = dbgtags.c debug.h
@@ -77,7 +78,7 @@ GENERATED = dbgtags.c debug.h ruleidx.c mkruleidx
 all: c1
 
 # Generated file rules
-dbgtags.c debug.h: ./makedebug.sh $(SOURCES)
+dbgtags.c debug.h: ./makedebug.sh ./makedebug.awk $(SOURCES)
 	./makedebug.sh
 
 #
@@ -105,7 +106,7 @@ ruleidx.c: mkruleidx rules.c
 
 # The compile itself is the default rule in GNUmakefile.inc; this
 # just says what every object here depends on besides its source.
-$(OBJECTS): $(HEADERS)
+$(OBJECTS): $(HEADERS) $(DBGFILES)
 
 pass2.o: pass2.c $(HEADERS) $(DBGFILES)
 	$(CC) $(CFLAGS) -c $< -o $@

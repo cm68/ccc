@@ -1,11 +1,12 @@
 /*
  * generate expression trees
  */
-#include <string.h>
+#include "p1null.h"
 #include "p1core.h"
+#include "lexeme.h"
+#include "error.h"
 #include "p1expr.h"
 #include "p1type.h"
-#include "p1name.h"
 #include "p1lex.h"
 
 extern struct expr *parsePrefix(void);
@@ -186,13 +187,39 @@ parseExpr(unsigned char pri)
              * and the conversion to the destination then threw away
              * the high byte of whichever arm had one: the false arm
              * came back as 96.
+             *
+             * A tie in size with the sign disagreeing has no winner
+             * AT THAT SIZE: "g ? 128 : -1" wants 128 read unsigned
+             * and -1 read signed, and no one-byte type is both, so a
+             * rule that picks an arm - the first, or the signed one -
+             * gets the other arm wrong.
+             *
+             * Promote instead, as C's integer promotions do.  A
+             * one-byte tie goes to int, which holds both arms and
+             * settles the case that was reported: "g ? 1 : -1".  1 is
+             * a ubyte by its value, so the tie used to resolve to
+             * ubyte and the -1 came back 255 - or 65535 once the
+             * result was converted to a long.
+             *
+             * A two-byte tie goes to unsigned int and a four-byte one
+             * to unsigned long, because there int is the same width
+             * and cannot hold all of the unsigned type's values.  The
+             * WIDTH matters as much as the value: yacc passes
+             * "(levprd[i]&ACTFLAG) ? i : 999" to fprintf, a two-byte
+             * tie, and widening it past two bytes moved every
+             * argument after it.
              */
             {
                 struct type *tt = e2 ? e2->type : NULL;
+                struct type *ft = e3 ? e3->type : NULL;
 
-                if (e3->type &&
-                    (!tt || e3->type->size > tt->size))
-                    tt = e3->type;
+                if (ft && (!tt || ft->size > tt->size))
+                    tt = ft;
+                else if (tt && ft && ft->size == tt->size &&
+                    (ft->flags & TF_UNSIGNED) != (tt->flags & TF_UNSIGNED) &&
+                    isBasicType(tt) && isBasicType(ft))
+                    tt = tt->size == 1 ? inttype :
+                         tt->size == 2 ? ushorttype : ulongtype;
                 e = mkbin(QUES, e1, e4, tt);
             }
 
@@ -278,8 +305,33 @@ parseExpr(unsigned char pri)
         /* Determine result type */
         if (e->right) {
             if (is_assignment && assign_type) {
-                if (!ptrcompat(assign_type, e->right->type))
+                struct type *fa, *fb;
+                int nullp, intscalar;
+
+                fa = fnUnder(assign_type);
+                fb = fnUnder(e->right->type);
+                nullp = (e->right->flags & E_CONST) && e->right->v == 0;
+                intscalar = assign_type && assign_type->size > 0 &&
+                    !(assign_type->flags &
+                      (TF_POINTER | TF_ARRAY | TF_FUNC | TF_AGGREGATE));
+                /*
+                 * A function pointer is a promise about the calling
+                 * convention: which register the first argument
+                 * rides in and where the answer comes back.  A
+                 * signature that does not match is not a loose
+                 * assignment; it is a wrong call waiting to happen.
+                 *
+                 * A bare function name assigned to an integer is its
+                 * address, which is how this system's signal() takes
+                 * a handler and how ddt-style code stores vectors.
+                 */
+                if (fa || fb) {
+                    if (!nullp && !(fb && !fa && intscalar) &&
+                        (!fa || !fb || !fnCompatible(fa, fb)))
+                        gripe(ER_E_FT);
+                } else if (!ptrcompat(assign_type, e->right->type)) {
                     gripe(ER_E_PT);
+                }
                 e->type = assign_type;
             }
             else if (IS_CMPLOG(op))

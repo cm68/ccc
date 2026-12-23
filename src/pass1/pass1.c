@@ -4,36 +4,21 @@
  * it does all semantic processing: type resolution, operator precedence,
  * expression parsing, and symbol table management.
  */
-#include <stdlib.h>
-#include <string.h>
+#include "p1sys.h"
 #include "p1core.h"
+#include "lexeme.h"
+#include "error.h"
 #include "p1expr.h"
 #include "p1name.h"
 #include "p1lex.h"
 #include "p1swcnt.h"
-/* see lexread.c: system headers are charged per file that names
- * them, and an alarm and a creat are all these three provided */
-#ifdef CCC
-#define SIGALRM 14
-extern int creat();
-extern int alarm();
-extern int (*signal())();
-#ifdef CPM
-extern int close(int fd);
-#else
-extern int close(unsigned char fd);
-#endif
-#else
-#include <fcntl.h>
-#include <signal.h>
-#include <unistd.h>
-#endif
+extern void namWrite(char *o1);	/* util.c */
 
 #ifdef DEBUG
 #include "dbgtags.c"
 #endif
 
-#ifndef CCC
+#ifdef __GNUC__
 /*
  * Signal handler for compilation timeout
  *
@@ -111,18 +96,26 @@ process(char *f, char *o1, char *o2)
 #endif
 
     /* Open output file for AST (o1 from ccc: base.ast) */
+#ifdef linux
+    astFd = creat(o1, 0600);	/* host: no group bits - the ls gitignore marker */
+#else
     astFd = creat(o1, 0644);
+#endif
     if (astFd & 0x80) {
-#ifndef CCC
+#ifdef __GNUC__
         perror(o1);
 #endif
         exit(1);
     }
 
     /* Open output file for global data assembly (o2 from ccc: base.2) */
+#ifdef linux
+    asmFd = creat(o2, 0600);	/* host: no group bits - the ls gitignore marker */
+#else
     asmFd = creat(o2, 0644);
+#endif
     if (asmFd & 0x80) {
-#ifndef CCC
+#ifdef __GNUC__
         perror(o2);
 #endif
         exit(1);
@@ -167,9 +160,6 @@ process(char *f, char *o1, char *o2)
         lexSeek(spanBase);
         globalStrCtr = spanStr;
         lexlevel = 1;
-        resetFuncIdx();
-        flipBlkCnts();
-        resetCountIdx();
 
         phase = 2;
         parseSpan();
@@ -191,6 +181,10 @@ process(char *f, char *o1, char *o2)
     lexClose();
     close(astFd);
     close(asmFd);
+
+    /* Spill the interned statics to base.nam2 so c1 can spell them
+     * back out.  After the astFd close - the .ast is complete. */
+    namWrite(o1);
 }
 
 /*
@@ -215,11 +209,7 @@ process(char *f, char *o1, char *o2)
  *   - Prints to stderr
  *   - Exits with status 1
  */
-#ifdef CPM
-static char usagebuf[48];
-#else
 static char usagebuf[80];
-#endif
 
 void
 usage(char *complaint)
@@ -230,7 +220,7 @@ usage(char *complaint)
     write(2, usagebuf, p - usagebuf);
 #ifdef DEBUG
     fdprintf(2,"\t-v <verbosity>\n");
-#ifndef CCC
+#ifdef __GNUC__
     {
         int i;
         for (i = 0; vopts[i]; i++) {
@@ -319,7 +309,7 @@ main(int argc, char **argv)
     int i;
 #endif
 
-#ifndef CCC
+#ifdef __GNUC__
     /* Set up timeout handler to catch infinite loops */
     signal(SIGALRM, timeoutHdlr);
     alarm(5);  /* 5 second timeout */
@@ -364,7 +354,7 @@ main(int argc, char **argv)
     }
 
 #ifdef DEBUG
-#ifndef CCC
+#ifdef __GNUC__
     if (verbose) {
         int j = 0;
 
@@ -390,7 +380,7 @@ main(int argc, char **argv)
 #endif
 #endif
 #ifdef __UNIX__
-#ifndef CCC
+#ifdef __GNUC__
     setvbuf(stdout, 0, _IONBF, 0);
 #endif
 #endif

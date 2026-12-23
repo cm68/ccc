@@ -56,11 +56,17 @@ ZCC_ASMEXT = s
 #
 SIZEDIR = sizecheck-$(ZCC)
 
-SOURCES = cpp.c lex.c io.c macro.c kw.c emit.c util.c kwtab.c lexdata.c tdsrc.c cfold.c knr.c \
-	norm.c filtutil.c
+SOURCES = arena.c cfold.c cpp.c emit.c filtutil.c flt.c io.c knr.c kw.c \
+	kwtab.c lex.c lexdata.c macro.c norm.c normdecl.c normdec2.c tdsrc.c \
+	util.c
 OBJECTS = $(SOURCES:.c=.o)
 
-HEADERS = cpp.h debug.h
+# The target build uses the hand-written Z80 keyword lookup; the host
+# build keeps the portable C lookup in kw.c under #ifndef CCC.
+ASMSRC = asmkw.s
+
+HEADERS = astops.h cpp.h debug.h flt.h format.h lexeme.h lexops.h \
+	libutil.h normdef.h sys.h
 
 GENERATED = kwtab.c debug.h dbgtags.c
 
@@ -76,7 +82,7 @@ kwtab.c: mkkw
 	@echo '#define HI 0x80' >> kwtab.c
 	./mkkw >> kwtab.c
 
-dbgtags.c debug.h: ./makedebug.sh
+dbgtags.c debug.h: ./makedebug.sh ./makedebug.awk $(SOURCES)
 	./makedebug.sh
 
 # The compile itself is the default rule in GNUmakefile.inc; this
@@ -151,8 +157,9 @@ sizecheck: $(GENERATED)
 		$(ZCC) -c $(ZCFLAGS) $$f >>$$err 2>&1 && mv $$b.o $(SIZEDIR)/$$b.o && \
 		{ echo "ok"; } || { echo "FAIL"; } \
 	done ; \
-	$(SIZE) $$o | awk '{t+=$$1;d+=$$2;b+=$$3;a+=$$4} END {print t,d,b,a}' | tee -a sizefile ; \
-	$(LD) -r -o $(SIZEDIR)/cpp $(MXDIR)/lib/crt0.o $$o -L$(MXDIR)/lib -lccc -lc -lu ; \
+	$(AS) $(ASMSRC) -o $(SIZEDIR)/asmkw.o ; \
+	$(SIZE) $$o $(SIZEDIR)/asmkw.o | awk '{t+=$$1;d+=$$2;b+=$$3;a+=$$4} END {print t,d,b,a}' | tee -a sizefile ; \
+	$(LD) -r -o $(SIZEDIR)/cpp $(MXDIR)/lib/crt0.o $$o $(SIZEDIR)/asmkw.o -L$(MXDIR)/lib -lccc -lc -lu ; \
 	$(SIZE) $(SIZEDIR)/cpp | tee -a sizefile
 
 
@@ -196,6 +203,7 @@ mx-ccc: $(GENERATED)
 			echo ok; \
 		else echo FAIL; cat $$b.log; exit 1; fi \
 	done
+	$(AS) $(CPPDIR)/$(ASMSRC) -o mxccc/asmkw.o
 	cd mxccc && $(LD) -s -o cpp.mx -Ttext=0x100 \
 		$(MXDIR)/lib/crt0.o $$(ls *.o 2>/dev/null) \
 		-L$(MXDIR)/lib -lccc -lc -lu -lc
@@ -319,6 +327,7 @@ com-ccc: $(GENERATED)
 			echo ok; \
 		else echo FAIL; cat $$b.log; exit 1; fi \
 	done
+	$(AS) $(CPPDIR)/$(ASMSRC) -o comccc/asmkw.o
 	cd comccc && $(CCC) -m cpm -S -o cpp.com $$(ls *.o 2>/dev/null) \
 		-L$(CPMDIR)/lib -lccc > /dev/null
 	@echo "cpp.com: `wc -c < comccc/cpp.com` bytes"

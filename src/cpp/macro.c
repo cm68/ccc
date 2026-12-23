@@ -11,8 +11,7 @@
  * #define k(a,b) if (a) b=0
  * #define k(a,b) if (a) s=#b
  */
-#include <stdlib.h>
-#include <string.h>
+#include "sys.h"
 #include "cpp.h"
 
 char *macbuffer;
@@ -115,7 +114,9 @@ ndput(unsigned char *p, unsigned char w, int val)
  * stores seventy names and rules.c a hundred and forty two - it takes
  * opcodes.h and lexops.h, which are tables of them - and a bitmap
  * sized for the first is saturated by the second and stops rejecting
- * anything.  A slot per name answers both.
+ * anything.  A slot per name answers both.  Two hundred and fifty six
+ * still holds every name the tree defines; a source past that falls
+ * back to the walk, which is slower but correct.
  *
  * Open addressed, linear probe, holding pointers to the packed
  * entries rather than copies of them.  An empty slot ends a probe and
@@ -127,7 +128,7 @@ ndput(unsigned char *p, unsigned char w, int val)
  * ndifull says so and the old walk answers instead, so the fallback
  * is correctness and not an error.
  */
-#define NDIDX 512
+#define NDIDX 32
 static unsigned char *ndidx[NDIDX];
 static unsigned short ndicount;
 static char ndifull;
@@ -383,7 +384,7 @@ void
 macbuf_init(void)
 {
     if (!macbuffer)
-        macbuffer = xalloc(MACBUF);
+        macbuffer = permalloc(MACBUF);
 }
 
 /*
@@ -891,9 +892,11 @@ macexpand(char *s)	/* the symbol we are looking up as a macro */
         /* literals go straight across */
         if ((c == '\'') || (c == '\"')) {
             *d++ = *s++;
-            while (*s != c && d < lim) {
-                /* don't notice literal next quote */
-                if (*s == '\\' && s[1] == c) {
+            while (*s != c && *s != '\0' && d < lim) {
+                /* a backslash escapes whatever follows, so copy both;
+                 * checking only for \' or \" here mistook the closing
+                 * quote of '\\' for an escaped quote and read past it */
+                if (*s == '\\') {
                     *d++ = *s++;
                 }
                 *d++ = *s++;

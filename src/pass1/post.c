@@ -4,11 +4,13 @@
  * same frame-per-arm argument that split parsePrefix.
  */
 
-#include <string.h>
+#include "p1null.h"
 #include "p1core.h"
+#include "lexeme.h"
+#include "error.h"
 #include "p1expr.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1lex.h"
 
 /*
@@ -268,7 +270,8 @@ pfxCall(struct expr *e)
      * affirmatively says it is an 8-bit scalar: char or unsigned char,
      * not a pointer, array, function or aggregate that merely happens
      * to be a byte wide.  No prototype means the parameter types are
-     * unknown, so the call keeps the word convention.
+     * unknown, so the call keeps the word convention and loses if the
+     * callee reads A - which the warning below says out loud.
      */
     if ((ft->flags & TF_FUNC) && ft->sub) {
         struct type *a1 = fnArgType(ft, 0);
@@ -294,8 +297,33 @@ pfxCall(struct expr *e)
                 /* a struct cannot be passed - pass its address */
                 if (isaggr(e2->type))
                     gripe(ER_E_AG);
-                if (ft->flags & TF_FUNC)
-                    e2 = argcvt(e2, fnArgType(ft, argi));
+                if (ft->flags & TF_FUNC) {
+                    {
+                        struct type *pt, *fa, *fb;
+                        int nullp, intscalar;
+
+                        pt = fnArgType(ft, argi);
+                        fa = fnUnder(pt);
+                        fb = e2 ? fnUnder(e2->type) : 0;
+                        nullp = e2 && (e2->flags & E_CONST) &&
+                            e2->v == 0;
+                        intscalar = pt && pt->size > 0 &&
+                            !(pt->flags & (TF_POINTER | TF_ARRAY |
+                              TF_FUNC | TF_AGGREGATE));
+                        /*
+                         * A function pointer argument is a promise
+                         * about the callee's convention.  Check it
+                         * where the prototype states the parameter
+                         * type; the variadic tail states none.
+                         */
+                        if (pt && (fa || fb)) {
+                            if (!nullp && !(fb && !fa && intscalar) &&
+                                (!fa || !fb || !fnCompatible(fa, fb)))
+                                gripe(ER_E_FT);
+                        }
+                        e2 = argcvt(e2, pt);
+                    }
+                }
                 e2->flags |= E_FUNARG;
                 if (e3) {
                     e3->next = e2;
@@ -312,6 +340,14 @@ pfxCall(struct expr *e)
     }
 
     expect(RPAR, ER_E_SP);
+
+    /*
+     * An argument list and no prototype: the parameter types are
+     * unknown, so the first argument stays in HL.  A warning, not an
+     * error - the code is allowed - but say it.
+     */
+    if (e1->right && !((ft->flags & TF_FUNC) && fnArgType(ft, 0)))
+        warn("call without parameter types");
 
     // Result type will be determined later from function signature
     return e1;

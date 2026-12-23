@@ -6,24 +6,155 @@
 #include "expr.h"
 #include "astops.h"
 #include "opcodes.h"
-#include <stdlib.h>
+#include "sys.h"
 
 extern void errout(char *);
-#include <string.h>
+#ifdef DEBUG
 #include <stdio.h>
+#endif
 
 #ifdef DEBUG
 #include "debug.h"
 #endif
 
+/*
+ * Per-function bump arena for Expr nodes and their symbol names.  A
+ * general malloc fragments across the file's functions: a freed block is
+ * only reusable when the next allocation is the same shape, so the break
+ * ratchets up a block at a time and a file of many dense functions (dc.c)
+ * exhausts the room between the break and the stack.  A bump arena has no
+ * fragmentation - it grows to the biggest function's peak, and
+ * arena_reset() at each function boundary puts the pointer back, so the
+ * high-water is one function, not the whole file.  Names are interned so a
+ * symbol referenced many times costs one spelling, not one per reference.
+ */
+#ifdef CCC
+extern char *sbrk(int);
+#endif
+
+static char *arena_base;	/* first byte of the arena */
+static char *arena_cur;		/* next free byte (the bump pointer) */
+static char *arena_top;		/* one past the last byte sbrk granted */
+#ifndef CCC
+static char *arena_first_top;	/* end of the first host malloc chunk */
+#endif
+static Expr *freelist;		/* freed nodes, reused within the function */
+
+#define	ARENA_CHUNK	256
+
+static void
+arena_oom(void)
+{
+	out("!OOM\n");
+	exit(1);
+}
+
+/*
+ * Get the arena another need bytes.  The Z80 build grows the break
+ * with sbrk; the host build of these same sources (mxc1, for the
+ * cross compiler) has no break to grow, so it just takes heap.
+ */
+static char *
+arena_more(unsigned need)
+{
+#ifdef CCC
+	char *p = sbrk(need);
+#else
+	char *p = malloc(need);
+#endif
+
+	if (p == 0 || p == (char *)-1)
+		arena_oom();
+	return p;
+}
+
+char *
+arena_alloc(unsigned int n)
+{
+	char *p;
+
+#ifndef CCC
+	n += 3;
+	n -= n & 3;			/* round up to 4: host pointers want it */
+#endif
+	/*
+	 * The Z80 has no alignment requirement, so the native build takes
+	 * the size as asked.  Rounding 14-byte nodes to 16 was two bytes
+	 * per node - 12% of the arena high-water, which is exactly what a
+	 * tight file like c0/declare.c cannot spare (measure: 3072 bytes
+	 * of arena, gap 110 under usersim).
+	 */
+	if (arena_base == 0 || arena_cur + n > arena_top) {
+		if (arena_base == 0) {
+			unsigned int need = n > ARENA_CHUNK ? n : ARENA_CHUNK;
+
+			arena_base = arena_more(need);
+			arena_cur = arena_base;
+			arena_top = arena_base + need;
+#ifndef CCC
+			arena_first_top = arena_top;
+#endif
+		} else {
+			unsigned int need = (arena_cur + n) - arena_top;
+			char *nb;
+
+			if (need < ARENA_CHUNK)
+				need = ARENA_CHUNK;
+			/*
+			 * The new segment's base is not arena_top once
+			 * arena_more hands back a non-contiguous chunk (the
+			 * host's malloc); bump from the returned base.
+			 */
+			nb = arena_more(need);
+			arena_cur = nb;
+			arena_top = nb + need;
+		}
+	}
+	p = arena_cur;
+	arena_cur += n;
+	return p;
+}
+
+void
+arena_reset(void)
+{
+	if (arena_base) {
+		arena_cur = arena_base;
+#ifndef CCC
+		/*
+		 * Host chunks are separate malloc blocks; rewind to the end
+		 * of the first one, not the end of a later chunk.  On the
+		 * Z80, sbrk chunks are contiguous and reuse the whole break.
+		 */
+		arena_top = arena_first_top;
+#endif
+	}
+	freelist = 0;
+}
+
+/*
+ * Grab a raw Expr node: reuse one freed earlier in this function, or
+ * bump the arena for a fresh one.  node_alloc is raw - alloc() and
+ * dupexpr() both overwrite every field themselves.
+ */
+static Expr *
+node_alloc(void)
+{
+	Expr *e;
+
+	if (freelist) {
+		e = freelist;
+		freelist = (Expr *)e->u.name;	/* the free list rides u */
+	} else {
+		e = (Expr *)arena_alloc(sizeof(Expr));
+	}
+	return e;
+}
+
 Expr *
 alloc(void)
 {
-	Expr *e = malloc(sizeof(Expr));
-	if (!e) {
-		out("!OOM\n");
-		exit(1);
-	}
+	Expr *e = node_alloc();
 	e->op = 0;
 	e->width = 0;
 	e->dest = DEST_NONE;
@@ -60,12 +191,16 @@ mkconst(char width, long val)
 }
 
 Expr *
-mksym(char *name)
+mksym(int kind, char *name)
 {
 	Expr *e = alloc();
 	e->op = SYM;
 	e->width = 'p';
-	e->u.name = strdup(name);
+	/* name is a .nam id carried in the char* field, not a string;
+	 * the kind rides nored's high bits, and c1 spells both back at
+	 * output with symname() */
+	e->u.name = name;
+	setnamekind(e, kind);
 	return e;
 }
 
@@ -175,11 +310,11 @@ mkincdec(int op, char width, Expr *child, int amt)
 }
 
 Expr *
-mkbfext(char off, char wid, Expr *addr)
+mkbfext(char off, char wid, char wtype, Expr *addr)
 {
 	Expr *e = alloc();
 	e->op = BFEXTRACT;
-	e->width = 's';
+	e->width = wtype;	/* the member's own type, so the parent agrees */
 	e->u.bf.off = off;
 	e->u.bf.wid = wid;
 	e->left = addr;
@@ -187,11 +322,11 @@ mkbfext(char off, char wid, Expr *addr)
 }
 
 Expr *
-mkbfass(char off, char wid, Expr *addr, Expr *val)
+mkbfass(char off, char wid, char wtype, Expr *addr, Expr *val)
 {
 	Expr *e = alloc();
 	e->op = BFASSIGN;
-	e->width = 's';
+	e->width = wtype;
 	e->u.bf.off = off;
 	e->u.bf.wid = wid;
 	e->left = addr;
@@ -200,13 +335,14 @@ mkbfass(char off, char wid, Expr *addr, Expr *val)
 }
 
 Expr *
-mksymref(char *name, short off)
+mksymref(int kind, char *name, short off)
 {
 	Expr *e = alloc();
 	e->op = SYMREF;
 	e->width = 'p';
-	e->u.symref.name = strdup(name);
+	e->u.symref.name = name;	/* a .nam id, as in mksym */
 	e->u.symref.off = off;
+	setnamekind(e, kind);
 	return e;
 }
 
@@ -246,33 +382,42 @@ dupexpr(Expr *e)
 	Expr *n;
 	if (!e)
 		return NULL;
-	n = malloc(sizeof(Expr));
-	if (!n) {
-		out("!OOM\n");
-		exit(1);
-	}
+	n = node_alloc();
 	memcpy(n, e, sizeof(Expr));
 	n->left = dupexpr(e->left);
 	n->right = dupexpr(e->right);
-	if (e->op == SYM || e->op == SYMREF)
-		n->u.name = strdup(e->u.name);
+	/*
+	 * The name is shared, not copied: a spelling is interned in the
+	 * arena and never written, so the duplicate can point at the same
+	 * bytes.  freeexpr() must therefore not free it - the arena owns
+	 * it and arena_reset() reclaims the whole of it.
+	 */
 	return n;
 }
 
 void
 freeexpr(Expr *e)
 {
+	/*
+	 * The node goes back on the per-function free list.  The link
+	 * rides u, not left/right: a freed node is still reached by its
+	 * live parent, and label()/rewrite() walk the tree through
+	 * left/right - so those two must keep the old child, or a later
+	 * walk follows the free-list chain.  u is only read for a
+	 * SYM/SYMREF spelling, after the walk, so it is free to borrow.
+	 * The name is not freed: it is interned in the arena (see dupexpr)
+	 * and reclaimed whole at the function boundary.
+	 */
 	if (!e)
 		return;
 	freeexpr(e->left);
 	freeexpr(e->right);
-	if (e->op == SYM || e->op == SYMREF)
-		free(e->u.name);
-	free(e);
+	e->u.name = (char *)freelist;
+	freelist = e;
 }
 
 /* check if op is binary */
-int
+unsigned char
 isbinary(int op)
 {
 	/*
@@ -287,9 +432,7 @@ isbinary(int op)
 Expr *
 readexpr(void)
 {
-	static char buf[64];
-	unsigned char op, t, n, i;
-	unsigned char aarg;
+	unsigned char op, t, n, i, wc, aarg;
 	unsigned long v;
 	Expr *e, *args, *arg;
 
@@ -317,13 +460,15 @@ readexpr(void)
 #endif
 		return mkconst(t, (long)val4);
 
-	case SYM:
-		readS(buf, sizeof(buf));
+	case SYM: {
+		unsigned char kind = read1();
+		unsigned short id = read2();
 #ifdef DEBUG
 		if (VERBOSE(V_EXPR))
-			fprintf(stderr, "  SYM %s\n", buf);
+			fprintf(stderr, "  SYM k=%d @%d\n", kind, id);
 #endif
-		return mksym(buf);
+		return mksym(kind, (char *)(int)id);
+	}
 
 	case LOCALVAR: {
 		int off;
@@ -383,22 +528,26 @@ readexpr(void)
 	case BFEXTRACT:
 		t = read1();
 		n = read1();
+		wc = read1();
 #ifdef DEBUG
 		if (VERBOSE(V_EXPR))
-			fprintf(stderr, "  BFEXTRACT off=%d wid=%d\n", t, n);
+			fprintf(stderr, "  BFEXTRACT off=%d wid=%d type=%c\n",
+				t, n, wc);
 #endif
 		e = readexpr();
-		return mkbfext(t, n, e);
+		return mkbfext(t, n, wc, e);
 
 	case BFASSIGN:
 		t = read1();
 		n = read1();
+		wc = read1();
 #ifdef DEBUG
 		if (VERBOSE(V_EXPR))
-			fprintf(stderr, "  BFASSIGN off=%d wid=%d\n", t, n);
+			fprintf(stderr, "  BFASSIGN off=%d wid=%d type=%c\n",
+				t, n, wc);
 #endif
 		e = readexpr();
-		return mkbfass(t, n, e, readexpr());
+		return mkbfass(t, n, wc, e, readexpr());
 
 	case QUES:
 		t = read1();
@@ -519,7 +668,7 @@ dumpnode(Expr *e)
 		return;
 	case SYM:
 		out("$");
-		out(e->u.name);
+		out(symname(namekind(e), e->u.name));
 		return;
 	case LOCALVAR:
 		sprintf(buf, "(LOCALVAR:%s%s %s%+d", widthName(e->width),
@@ -592,7 +741,8 @@ dumpnode(Expr *e)
 		return;
 	case SYMREF:
 		sprintf(buf, "(SYMREF%s%s %s%+d", widthName(e->width),
-		        destName(e->dest), e->u.symref.name, e->u.symref.off);
+		        destName(e->dest), symname(namekind(e), e->u.symref.name),
+		        e->u.symref.off);
 		out(buf);
 		if (e->regs) { sprintf(buf, "#%d", e->regs); out(buf); }
 		if (e->tgt) { sprintf(buf, "->%s", regName(e->tgt)); out(buf); }

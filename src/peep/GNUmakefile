@@ -33,7 +33,7 @@ ZCC_ASM = -s
 ZCC_ASMEXT = s
 SIZEDIR = sizecheck-$(ZCC)
 
-SOURCES = peep.c regs.c rules.c pool.c
+SOURCES = peep.c regs.c rules.c pool.c value.c
 OBJECTS = $(SOURCES:.c=.o)
 HEADERS = peep.h
 

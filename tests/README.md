@@ -31,7 +31,7 @@ right answer, which is the only thing that catches a wrong branch or an
 unsigned comparison standing in for a signed one — both of which generate
 perfectly clean code.
 
-90 hand-written `rt_*.c` cases, each built and run two ways over the same
+114 hand-written `rt_*.c` cases, each built and run two ways over the same
 source:
 
 - **native** — the host compiler, run directly. The reference.

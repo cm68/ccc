@@ -5,9 +5,9 @@
 #include "expr.h"
 #include "opcodes.h"
 #include "lexeme.h"
-#include <stdio.h>
 
 #ifdef DEBUG
+#include <stdio.h>
 #include "debug.h"
 
 char *
@@ -29,7 +29,11 @@ stmtname(int op)
 }
 #endif
 
+#ifdef CPM
+static char buf[48];
+#else
 static char buf[64];
+#endif
 
 /*
  * What a label the programmer wrote is spelled as.
@@ -59,6 +63,8 @@ static char buf[64];
 /* Label generation */
 static int labelcnt;		/* per-function label counter */
 static int fnindex;		/* function index for unique labels */
+static int funchasasm;		/* an ASM statement here: no dead-A,F assertion */
+static unsigned char funct;	/* this function's declared return type */
 
 /* Current function state */
 /*
@@ -79,10 +85,9 @@ static char funcname[20];
 static char funcstatic;		/* this function is not to be exported */
 static short framesize;		/* bytes of local stack frame */
 static short nparams;		/* how many parameters, for the frame test */
-static char arg1w;		/* width of the first parameter: a byte in A,
-				 * a word in HL, a long in HL':HL; it picks
-				 * the helper variant that spills it */
-static char funct;		/* width of the return type, for .abi */
+static char arg1w;		/* width of the first parameter: it arrives
+				 * in HL (HL':HL when long), and the helper
+				 * variant that spills it is chosen by this */
 static char noframe;		/* this function needs no frame at all */
 static short savebase;		/* scalar area size: save slots below it */
 /*
@@ -107,11 +112,11 @@ static short bcoff, ixoff;	/* IY-relative offsets for saved regs */
  * control value is still in the register when the comparisons are
  * reached.
  *
- * Case values are sixteen-bit ints, so a value over 255 widens the
- * switch to the swwide pair table; within a byte the chain is a cp
- * against A.  A control expression need not be one - a state machine
- * over an int is the usual shape - so a word control in a byte switch
- * tests its high byte once before comparing the low one.
+ * Case values are bytes in this compiler, so the chain is a cp against
+ * A.  A control expression need not be one - a state machine over an
+ * int is the usual shape - so a word control tests its high byte once
+ * before comparing the low one, and any value that does not fit a byte
+ * cannot match and goes to the default.
  */
 /*
  * Nested switches.  A level costs a context struct and nothing else
@@ -147,12 +152,22 @@ static short bcoff, ixoff;	/* IY-relative offsets for saved regs */
  * with every switch in a function rather than with the nesting: it is
  * a space property, not a correctness one, which is why no test here
  * can catch its absence.  The peak is about the widest single switch
- * plus whatever arms its enclosing switches had already recorded, so
- * 384 holds a full 256-arm dispatch nested inside a switch with 128
- * arms ahead of it.  Running out is not silent - see the case below,
- * which emits a .error the assembler then refuses.
+ * plus whatever arms its enclosing switches had already recorded.
+ *
+ * 256 is the memory-first setting for the host and Micronix builds.
+ * On CP/M, where the image is the whole TPA, 160 is enough: the widest
+ * switch in this tree has 63 arms and the deepest concurrent use
+ * measured over the whole self-host is 93, so 160 covers it with room.
+ * A case above 255 makes its switch store two bytes an arm, so a wide
+ * inner switch would double its slice - the tree has none.  Running
+ * out is not silent: see the case below, which emits a .error the
+ * assembler then refuses.
  */
-#define SWPOOL 384
+#ifdef CPM
+#define SWPOOL 160
+#else
+#define SWPOOL 256
+#endif
 /*
  * The case values live OUTSIDE the context struct, on purpose: a
  * struct type's size is a byte in pass1, so "long val[256]" inside
@@ -166,9 +181,9 @@ static short bcoff, ixoff;	/* IY-relative offsets for saved regs */
 static struct swctx {
 	int id;			/* label number for this switch */
 	int ncase;
-	int hasdef;
-	int wide;		/* a case value outside 0..255: dispatch on HL */
-	int isbyte;		/* the control reduced to A */
+	unsigned char hasdef;
+	unsigned char wide;	/* a case value outside 0..255: dispatch on HL */
+	unsigned char isbyte;	/* the control reduced to A */
 	unsigned char *val;	/* this nesting level's slice of swvals */
 } swstk[MAXSWNEST];
 /*
@@ -448,6 +463,11 @@ emitprolog(void)
 		out(":\n");
 	else
 		out("::\n");
+	/*
+	 * Declare the function's two calling-convention bits to the
+	 * assembler, which puts them in the object symbol.  ld checks
+	 * every marked call against them.
+	 */
 	outf("\t.abi\t%s,%d\n", funcname,
 	    (ISBYTE(arg1w) ? 1 : 0) | (ISBYTE(funct) ? 2 : 0));
 
@@ -503,6 +523,11 @@ emitprolog(void)
 		 * they build is laid out exactly as the stack convention's
 		 * was.  A function with no parameters has nothing to
 		 * place and keeps the plain helpers.
+		 */
+		/*
+		 * A byte first parameter arrives in A, so it wants the
+		 * b entry stubs; the slot they fill is still two bytes,
+		 * which is why the epilogue keeps the w exit.
 		 */
 		sfx = nparams == 0 ? "" :
 		      (ISLONG(arg1w) ? "q" : (ISBYTE(arg1w) ? "b" : "w"));
@@ -692,6 +717,41 @@ emitepilog(void)
 	}
 }
 
+/*
+ * THE STATEMENT-BOUNDARY CONTRACT
+ *
+ * A statement's value is discarded, so at a statement boundary nothing
+ * is wanted in A or the flags: on the statement-level unconditional
+ * jumps (the if/else join, a goto, the jump to the epilogue, and the
+ * switch's end and default jumps) and at the statement labels (the
+ * if/else labels, a goto's label, and the switch's case, default, end
+ * and no-match labels).  Say so where the peephole can read it and the
+ * assembler cannot: asz strips a ';' comment, and peep treats a marked
+ * line as defining A and F.  That is what lets a run of ld (ix+d),0
+ * become xor a / ld (ix+d),a without following a jump to a target
+ * outside the window, or across a label it cannot see into.
+ *
+ * The jumps that CARRY a value are not statement boundaries and must
+ * not be marked: the &&/|| join and the ?: join land an answer in A
+ * (or HL), the switch's jump over the bodies keeps its control there
+ * for the dispatch, and the dispatch label _D is where it arrives.
+ *
+ * Inline asm can leave anything live, so a function containing an asm
+ * statement gets no assertion - deadnote() is silent for it.
+ *
+ * label is non-zero when the line defines a label, whose colon this
+ * emits; a jump line carries the assertion on its own.
+ */
+static void
+deadnote(int label)
+{
+	if (label)
+		out(":");
+	if (!funchasasm)
+		out("\t;@dead a,f");
+	outc('\n');
+}
+
 void
 parseStmt(void)
 {
@@ -718,7 +778,8 @@ parseStmt(void)
 			parseStmt();
 		return;
 	case IF: {
-		int lbl, hasel;
+		int lbl;
+		unsigned char hasel;
 		n = read1();		/* nlabels for short-circuit */
 		/*
 		 * Two, not one.  An if with an else emits "no<lbl>" for the
@@ -759,14 +820,17 @@ parseStmt(void)
 		hasel = read1();
 		if (hasel) {
 			/* Jump over else */
-			outf("\tjp no%d_%d\n", lbl + 1, fnindex);
+			outf("\tjp no%d_%d", lbl + 1, fnindex);
+			deadnote(0);
 		}
 		/* Emit false label */
-		outf("no%d_%d:\n", lbl, fnindex);
+		outf("no%d_%d", lbl, fnindex);
+		deadnote(1);
 		if (hasel) {
 			parseStmt();	/* else-body */
 			/* Emit end label */
-			outf("no%d_%d:\n", lbl + 1, fnindex);
+			outf("no%d_%d", lbl + 1, fnindex);
+			deadnote(1);
 		}
 		return;
 	}
@@ -784,25 +848,21 @@ parseStmt(void)
 				char w = e->width;
 
 				/*
-				 * Wrap in ASSIGN to HL for return value.
+				 * A function whose prototype says it
+				 * returns an 8-bit value hands it back in
+				 * A; the caller's comparison can read it
+				 * there with no marshalling out of HL.
+				 * Everything else still comes back in HL.
 				 *
-				 * A byte comes back in HL like everything
-				 * else, so it has to be widened first, and
-				 * a signed one has to carry its sign: the
-				 * assignment used to be byte-wide, took the
-				 * store rule that zeroes H, and a function
-				 * returning -1 as a char handed back 0x00ff.
-				 * Callers read the sign out of H and saw a
-				 * positive number.
+				 * A byte widened to a word has to carry
+				 * its sign: the assignment used to be
+				 * byte-wide, took the store rule that
+				 * zeroes H, and a function returning -1 as
+				 * a char handed back 0x00ff.  Callers read
+				 * the sign out of H and saw a positive
+				 * number.
 				 */
 				if (ISBYTE(funct)) {
-					/*
-					 * A byte-returning function hands
-					 * the answer back in A.  The
-					 * epilogue preserves A, so this is
-					 * the last thing written before the
-					 * jump to X.
-					 */
 					w = ISBYTE(w) ? w : funct;
 					hl = mkcode(w, R_A);
 					hl->op = INA;
@@ -862,7 +922,10 @@ parseStmt(void)
 		}
 		out("\tjp\tX");
 		out(funcname + 1);
-		outc('\n');
+		if (ISBYTE(funct))
+			outc('\n');	/* the answer is in A; A is not dead here */
+		else
+			deadnote(0);
 		return;
 	case LABEL:
 		readS(buf, sizeof(buf));
@@ -882,8 +945,8 @@ parseStmt(void)
 		 */
 		out(LBLPFX);
 		outd(fnindex);
-		out(buf);
-		out(":\n");
+		out(namex(buf));
+		deadnote(1);
 		return;
 	case GOTO:
 		readS(buf, sizeof(buf));
@@ -894,12 +957,13 @@ parseStmt(void)
 		out("\tjp ");
 		out(LBLPFX);
 		outd(fnindex);
-		out(buf);
-		outc('\n');
+		out(namex(buf));
+		deadnote(0);
 		return;
 	case SWITCH: {
 		struct swctx *sw;
-		int isbyte;
+		unsigned char isbyte;
+		Expr *w;
 
 		read1();
 		n = read1();
@@ -926,6 +990,32 @@ parseStmt(void)
 		isbyte = 0;
 		e = readexpr();
 		if (e) {
+			/*
+			 * An unsigned byte control arrives widened to int,
+			 * because pass1 promotes the control to meet the
+			 * int-sized case labels - emitOperand wraps it in
+			 * a WIDEN.  The word is only wanted when a case
+			 * value outside a byte turns the dispatch wide
+			 * (swwiden below): until then the byte IS the
+			 * value, and rewriting the WIDEN too leaves it in
+			 * HL and costs the high-byte test at _D for
+			 * nothing.  Take the WIDEN off and let the byte
+			 * reduce to A; if a wide case does arrive, _D
+			 * puts the high half back with the "ld h,0" it
+			 * already emits for a byte control.
+			 *
+			 * A SEXT is left alone: a signed byte can be
+			 * negative, and a byte dispatch would confuse -1
+			 * with 255.  The word path's high-byte test is
+			 * what keeps them apart.
+			 */
+			if (e->op == WIDEN && e->left &&
+			    ISBYTE(e->left->width)) {
+				w = e;
+				e = w->left;
+				w->left = 0;
+				freeexpr(w);
+			}
 			setdest(e, DEST_VALUE);
 			e = rewrite(e);
 #ifdef DEBUG
@@ -954,9 +1044,9 @@ parseStmt(void)
 		 * instructions in the same order either way, because the
 		 * only thing between here and _D is a jump over the bodies
 		 * and nothing executes in between: the value computed here
-		 * is still in HL when the dispatch reads it.  Emitting it
-		 * down there instead means the choice is made when the
-		 * cases are known.
+		 * is still in HL (or A, for a byte control) when the
+		 * dispatch reads it.  Emitting it down there instead means
+		 * the choice is made when the cases are known.
 		 */
 		sw->isbyte = isbyte;
 		out("\tjp ");
@@ -970,7 +1060,7 @@ parseStmt(void)
 		/* the last body must not fall into the comparisons */
 		out("\tjp ");
 		swlabel('X', sw->id, -1);
-		outc('\n');
+		deadnote(0);
 
 		swlabel('D', sw->id, -1);
 		out(":\n");
@@ -997,14 +1087,14 @@ parseStmt(void)
 		 * byte arrives here too.  Both helpers fall out of their
 		 * table onto this label rather than storing its address */
 		swlabel('N', sw->id, -1);
-		out(":\n");
+		deadnote(1);
 		if (sw->hasdef) {
 			out("\tjp ");
 			swlabel('F', sw->id, -1);
-			outc('\n');
+			deadnote(0);
 		}
 		swlabel('X', sw->id, -1);
-		out(":\n");
+		deadnote(1);
 		/* give this switch's values back to the pool; an
 		 * enclosing switch resumes where they started */
 		swused = (int)(sw->val - swvals);
@@ -1040,28 +1130,39 @@ parseStmt(void)
 				 * built from, so the check costs a walk and no
 				 * memory at all.
 				 *
-				 * Sixteen bits, because that is what the wide
-				 * dispatch compares - see swwide.  Two cases
-				 * that share a low byte but differ above it
-				 * are distinct words and no longer collide.
+				 * A byte, because that is what the dispatch
+				 * compares - see the masks in swdispatch.  So
+				 * this also catches the pair that differ only
+				 * above the low byte, which would silently
+				 * share an arm rather than being diagnosed.
 				 */
 				unsigned int v =
 				    (unsigned int)(e->u.val & 0xffffL);
 				int i;
 
 				/*
-				 * A case value that does not fit sixteen bits
-				 * cannot be dispatched: a case label is an int,
-				 * and the widest dispatch - swwide - compares
-				 * sixteen bits.  A value over 255 is fine; it
-				 * widens the switch.  Only a value outside the
-				 * int range is refused.
+				 * A case value that does not fit a byte cannot
+				 * be dispatched.  That is by design - the
+				 * three shapes above all compare eight bits -
+				 * and the design says such a value "cannot
+				 * match and goes to the default".
 				 *
-				 * Going to the default silently is the part not
-				 * worth keeping: "case 65536:" is ordinary C,
-				 * and it used to take the default arm without a
-				 * word.  So say so, counted rather than fatal,
-				 * and as a .error in the output.
+				 * Going to the default SILENTLY is the part
+				 * that is not worth keeping.  "case 256:" is
+				 * ordinary C, it compiled without a word, and
+				 * it took the default arm.  Where two such
+				 * values shared a low byte the duplicate check
+				 * below fired instead, which is how this was
+				 * found - Morrow's formatmw.c switches a
+				 * sector size over 128, 256, 512, 1024, 2048
+				 * and four of those mask to zero.
+				 *
+				 * So say so.  The limit stays; a program that
+				 * meets it now stops rather than running the
+				 * wrong arm, and the fix in the source is to
+				 * switch on something that fits - formatmw
+				 * divides by 128 and its labels become
+				 * 1,2,4,8,16.
 				 *
 				 * outf does %s, %c and int - there is no %ld.
 				 */
@@ -1106,7 +1207,7 @@ parseStmt(void)
 					swused++;
 				}
 				swlabel('K', sw->id, sw->ncase);
-				out(":\n");
+				deadnote(1);
 				sw->ncase++;
 			}
 		}
@@ -1129,7 +1230,7 @@ parseStmt(void)
 		if (sw) {
 			sw->hasdef = 1;
 			swlabel('F', sw->id, -1);
-			out(":\n");
+			deadnote(1);
 		}
 		++n;
 		while (--n)
@@ -1139,6 +1240,7 @@ parseStmt(void)
 	case ASM: {
 		/* Inline asm - copy the text through verbatim */
 		unsigned short len = read2();
+		funchasasm = 1;
 #ifdef DEBUG
 		if (VERBOSE(V_STMT))
 			fprintf(stderr, "  ASM len=%d\n", len);
@@ -1201,8 +1303,10 @@ parse(void)
 			t &= 0x7f;
 			funct = t;
 			readS(funcname, sizeof(funcname));
+			nidxp(funcname, sizeof(funcname));	/* the label wants the spelling */
 			labelcnt = 0;
 			fnindex++;
+			funchasasm = 0;
 #ifdef DEBUG
 			if (VERBOSE(V_PARSE))
 				fprintf(stderr, "parse: FUNC %s type=%c\n", funcname, t);
@@ -1281,6 +1385,7 @@ parse(void)
 			emitprolog();
 			parseStmt();
 			emitepilog();
+			arena_reset();
 			break;
 		}
 	}

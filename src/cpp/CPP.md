@@ -153,10 +153,12 @@ multi-byte fields are emitted as raw bytes (not ASCII hex).
 | EOF (`E_O_F`) | 0 | single `0x00` byte, ends the stream |
 
 `SYM` (20) and `LABEL` (112) are the *names* of these tokens on the pass1 side;
-cpp always emits the interned id forms `SYMID`/`LABELID` instead. Code 23 was
-once `FNUMBER`; ccc has no floating point, and the slot now carries `INUMBER`.
-Codes 130/131 (`FLOAT`/`DOUBLE`) are deliberately vacant — `float` and `double`
-are not reserved words, so a program may typedef them.
+cpp always emits the interned id forms `SYMID`/`LABELID` instead. Code 23 is
+`INUMBER`; float constants are scanned as `FNUMBER` internally and emitted as
+`LNUMBER` in the long format of `float.s`. Codes 130/131 (`FLOAT`/`DOUBLE`) are
+internal type markers created by the typedef layer for `float`/`double` (as
+`<float.h>` declares), and are emitted as `LONG`; the words stay ordinary
+identifiers.
 
 Simple tokens cover delimiters (`SEMI`=1, `BEGIN`=2, …), operators
 (`PLUS`=40, `ASSIGN`=80, `ARROW`=50, …), and keywords (`INT`=128, `IF`=147, …).
@@ -486,9 +488,9 @@ The lexer (`gettoken()`) recognizes:
    - An `L`/`l` suffix makes the token `LNUMBER` — that suffix is the only
      thing that can make a constant long, since everything downstream sizes a
      constant by magnitude.
-   - Float literals (`3.14`, `1.0e10`) are **scanned and rejected**: ccc has no
-     floating point, so `isnumber()` consumes the literal, raises `ER_C_CD`,
-     and yields 0.
+   - Float literals (`3.14`, `1.0e10`) are scanned to the `float.s` long bit
+     pattern and tagged `FNUMBER`, then emitted as `LNUMBER`; the typedef layer
+     marks `float`/`double` declarations so operators become helper calls.
 
 5. **Strings** - `"..."`
    - Escape sequences processed
@@ -893,9 +895,9 @@ occupancy and the buffer high-water mark.
 
 1. **Macro text restrictions** - Values typically single tokens (more restrictive than standard cpp)
 2. **Function-like detection** - `(` must immediately follow name, no whitespace
-3. **No floating point** - `float`/`double` are not keywords at all (a program
-   may typedef them), and a float *literal* is scanned, rejected with
-   `ER_C_CD`, and yields 0
+3. **Float support is limited** - `float`/`double` are typedefs of the 32-bit
+   `float.s` representation in `<float.h>`; there are no implicit integer
+   conversions and mixed float/non-float arithmetic is rejected
 4. **`signed` is lexed but must not be used** - it is a keyword so headers
    parse; project code may not use it (see `../RESTRICTIONS.md`)
 5. **Enum constants are global** - lowered to macro-table entries, so a

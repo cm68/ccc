@@ -101,9 +101,11 @@ static void parseExpr(void) {
 
     /* Numeric constant */
     if (c == NUMBER) {
+        int w;
+        long v;
         advance();
-        int w = read1();
-        long v = read4();
+        w = read1();
+        v = read4();
         exprAppNum(v);
         exprApp(":");
         exprApp(widthName(w));
@@ -133,10 +135,18 @@ static void parseExpr(void) {
         advance();
         int off = read1();
         int wid = read1();
+        int wt = read1();
         exprApp("(BFEXT ");
         exprAppNum(off);
         exprApp(":");
         exprAppNum(wid);
+        exprApp(":");
+        {
+            char tb[2];
+            tb[0] = (char)wt;
+            tb[1] = 0;
+            exprApp(tb);
+        }
         exprApp(" ");
         parseExpr();
         exprApp(")");
@@ -148,10 +158,18 @@ static void parseExpr(void) {
         advance();
         int off = read1();
         int wid = read1();
+        int wt = read1();
         exprApp("(BFSET ");
         exprAppNum(off);
         exprApp(":");
         exprAppNum(wid);
+        exprApp(":");
+        {
+            char tb[2];
+            tb[0] = (char)wt;
+            tb[1] = 0;
+            exprApp(tb);
+        }
         exprApp(" ");
         parseExpr();
         exprApp(" ");
@@ -210,7 +228,7 @@ static void parseExpr(void) {
 
     /* Call */
     if (opChar == CALL) {
-        int i, retType = read1();
+        int i, retType = read1() & 0x7f;	/* high bit: first arg in A */
         int argc = read1();
         char buf[32];
         sprintf(buf, "(CALL:%c/%d ", retType, argc);

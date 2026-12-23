@@ -3,10 +3,13 @@
  * unit carries both the emitters and their support machinery.
  */
 
+#include "p1null.h"
 #include "p1core.h"
-#include "p1expr.h"
+#include "lexeme.h"
+#include "p1exprd.h"
+#include "p1emit.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1stmt.h"
 #include "p1lex.h"
 
@@ -274,6 +277,27 @@ iscmpop(unsigned char op)
 }
 
 /*
+ * Is a byte comparison between a signed and an unsigned byte safe to
+ * stay byte-wide?  Only when the unsigned side is a constant below 128:
+ * its sign bit is clear, so it reads the same signed and unsigned and
+ * the order cannot come out backwards.  A variable is not known to be,
+ * and a constant at or above 128 is negative as a signed byte.
+ */
+static int
+bytesafe(struct expr *e)
+{
+	struct expr *u;
+
+	if (!e->right)
+		return 1;
+	u = (e->right->type->flags & TF_UNSIGNED) ? e->right :
+	    (e->left->type->flags & TF_UNSIGNED) ? e->left : 0;
+	if (!u)
+		return 1;
+	return u->op == CONST && u->v < 128;
+}
+
+/*
  * The width an operator actually works at.  For most that is the node
  * type, but a comparison yields int whatever it compared, so its own
  * type says nothing about the operands - they meet at their common
@@ -296,14 +320,30 @@ valwidth(struct type *t)
 struct type *
 opwidth(struct expr *e)
 {
+	struct type *lt, *rt;
+
 	if (!iscmpop(e->op))
 		return e->type;
 	if (!e->left)
 		return e->type;
 	if (!e->right)
 		return e->left->type;
-	return valwidth(e->left->type) >= valwidth(e->right->type) ?
-	    e->left->type : e->right->type;
+	lt = e->left->type;
+	rt = e->right->type;
+	/*
+	 * A byte against a byte of the other signedness is ambiguous at
+	 * byte width, and the ordered comparison comes out backwards: a
+	 * constant 128..255 is typed uchar, and as a signed byte that is
+	 * negative, so "c < 128" reads "c < -128" and is false for every
+	 * non-negative c.  C promotes both to int; follow it unless the
+	 * unsigned side is a constant below 128, whose sign bit is clear
+	 * and which therefore reads the same either way.
+	 */
+	if (valwidth(lt) == 1 && valwidth(rt) == 1 &&
+	    (lt->flags & TF_UNSIGNED) != (rt->flags & TF_UNSIGNED) &&
+	    !bytesafe(e))
+		return inttype;
+	return valwidth(lt) >= valwidth(rt) ? lt : rt;
 }
 
 /*
@@ -401,4 +441,52 @@ short
 localOff(struct local *l)
 {
 	return l->frm_off;
+}
+
+/* moved from outast.c */
+/*
+ * Helper: emit child expression (if non-null)
+ */
+void
+emitChild(struct expr *e)
+{
+	if (e)
+		emitExpr(e);
+}
+/*
+ * pass2 takes the signedness of a comparison from its operands' width
+ * letters, and an address arrives there as a plain sixteen bit integer
+ * - a signed one, because pointers have no type of their own that far
+ * down.  Two addresses either side of 0x8000 then compare backwards.
+ *
+ * Only the comparison needs saying: a store or a load of an address
+ * does not care which way it would have been signed, and retyping
+ * those would just miss the rules that already match them.  So the
+ * ordered comparisons retype their own operands here, and nothing else
+ * changes.  See SIGNEDPOINTER.
+ */
+void
+cmpunsigned(struct expr *e)
+{
+	if (e && e->type && (e->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
+		e->type = ushorttype;
+}
+/*
+ * Does evaluating this subtree do anything besides produce a value?
+ *
+ * Asked of an lvalue that is about to be emitted a second time, so
+ * the question is whether reading it twice is the same as reading it
+ * once.  Anything that steps a variable, stores, or calls out is not,
+ * and the answer has to be yes for the whole subtree - the address in
+ * "*p++" is a plain DEREF at the top with the step underneath it.
+ */
+int
+sideeffect(struct expr *e)
+{
+	if (!e)
+		return 0;
+	if (e->op == INCR || e->op == DECR || e->op == CALL ||
+	    e->op == BFASSIGN || isAssignOp(e->op))
+		return 1;
+	return sideeffect(e->left) || sideeffect(e->right);
 }

@@ -1,17 +1,17 @@
 /*
  * util.c - Utility functions for cpp
  */
-#include <stdlib.h>
-#include <string.h>
+#include "sys.h"
 #include "cpp.h"
 #include "libutil.h"
+#ifdef DEBUG
 #include <stdarg.h>
-#include <unistd.h>
-#include <fcntl.h>
+#endif
 
 /*
  * permalloc()/permdup() (interned names, macro definitions, typedefs,
- * include paths) now live in libc: see libsrc/libc/permalloc.c.
+ * include paths) are the target's permanent arena in arena.c; the host
+ * build keeps libc's chunked version in libsrc/libc/permaloc.c.
  */
 
 /*
@@ -69,6 +69,9 @@ static struct ient {
 
 static unsigned short nextid = 1;
 
+
+/* prototypes for functions defined below */
+long seekraw(int, unsigned, int);
 #ifdef DEBUG
 void
 poolstats(void)
@@ -184,12 +187,14 @@ idOf(char *s)
  */
 /*
  * The sidecar fd is private - opened, written, seeked, closed right
- * here - and nothing ever asks for its tracked position, so the
- * Z80 build can use the bare seek syscall and leave lseek's _fdpos
- * machinery (and its 600 bytes) out of the binary entirely.
+ * here - and nothing ever asks for its tracked position, so the Z80
+ * build can use the bare seek syscall and leave lseek, which reads
+ * the position back and splits a displacement too big for a word,
+ * out of the binary entirely.  The bare call answers with the new
+ * position; nothing here wants it.
  */
 #ifdef CCC
-extern int seekraw();
+extern long seekraw(int, unsigned, int);
 #define NSEEK(fd, off) seekraw(fd, (int)(off), 0)
 #else
 #define NSEEK(fd, off) lseek(fd, (long)(off), 0)
@@ -206,7 +211,11 @@ internWrite(char *fname)
     char *once;
     struct ient *e;
 
+#ifdef linux
+    fd = creat(fname, 0600);	/* host: no group bits - the ls gitignore marker */
+#else
     fd = creat(fname, 0644);
+#endif
     if (fd < 0)
         return -1;
     once = permalloc(nb);       /* zeroed */
@@ -256,7 +265,6 @@ tokcpy(struct token *d, struct token *s)
 {
 #ifdef DEBUG
     extern short verbose;
-    extern int fdprintf(int, char*, ...);
     if ((verbose & 2) && s->type == SYM)
         fdprintf(2, "tokcpy SYM: %s\n", s->v.name ? s->v.name : "(null)");
 #endif
@@ -315,12 +323,17 @@ static char *errmsgs[] = {
     "macro argument count mismatch", /* ER_C_MA */
     "bad enum",                     /* ER_C_EV */
     "too many parameters",          /* ER_C_PC */
+    "mixed float and non-float",    /* ER_C_FX */
     "symbol truncated (warning)",   /* ER_W_SYMTRUNC */
 };
 
 extern int exitCode;
 
+#ifdef CPM
+char printbuf[96];
+#else
 char printbuf[128];
+#endif
 
 /*
  * Allocation that cannot come back empty.

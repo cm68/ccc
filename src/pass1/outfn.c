@@ -4,14 +4,14 @@
  * emitter.
  */
 
-#include <string.h>
+#include "p1str.h"
 #include "p1core.h"
+#include "lexeme.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1stmt.h"
 #include "p1lex.h"
-#include "p1expr.h"
-#include "p1swcnt.h"
+#include "p1emit.h"
 #include "p1outh.h"
 
 extern struct local *curFuncLocals;
@@ -19,16 +19,18 @@ extern unsigned short curFuncId;
 extern int analyzeFunc(struct name *func);  /* regalloc.c */
 extern int frameSaveBase;                   /* regalloc.c */
 
+long funcBodyCntOff;	/* where the function body's count goes */
+
 /* Emit function parameter declarations */
 void
-emitPrmDecls(struct type *functype, struct local *locals)
+emitPrmDecls(struct name *func, struct local *locals)
 {
 	struct name *param;
 	struct local *local, *found;
 
-	if (!functype || !(functype->flags & TF_FUNC))
+	if (!func || !(func->type && (func->type->flags & TF_FUNC)))
 		return;
-	for (param = functype->elem; param; param = param->next) {
+	for (param = fnparamsGet(func); param; param = param->next) {
 		if (param->type->size == 0)
 			continue;
 		found = NULL;
@@ -130,10 +132,10 @@ emitAsmStmt(char *text)
  *
  * That last one is what counting alone kept getting wrong.  stfind
  * and tdfind name their parameter exactly once, inside a loop that
- * rebuilds HL on every pass; pushCount names its own once, an
- * expression after a bounds test has been through HL.  All three were
- * read back off a frame this predicate had already promised was not
- * needed.  Sixteen of the compiler's own functions were that shape.
+ * rebuilds HL on every pass, and a name used after a bounds test has
+ * been through HL too.  Both were read back off a frame this predicate
+ * had already promised was not needed.  Sixteen of the compiler's own
+ * functions were that shape.
  */
 static int
 frameFree(struct name *func, int frm_size, int param_count)
@@ -186,7 +188,7 @@ emitFuncPre(struct name *func)
 	/* Count params and locals first */
 	param_count = local_count = 0;
 	if (func->type->flags & TF_FUNC)
-		for (n = func->type->elem; n; n = n->next)
+		for (n = fnparamsGet(func); n; n = n->next)
 			if (n->type->size > 0)
 				param_count++;
 	for (l = func->u.locals; l; l = l->next)
@@ -227,13 +229,14 @@ emitFuncPre(struct name *func)
 	emit1((unsigned char)frameFree(func, frm_size, param_count));
 
 	/* Emit declarations */
-	emitPrmDecls(func->type, func->u.locals);
+	emitPrmDecls(func, func->u.locals);
 	emitLocals(func->u.locals);
 
-	/* Block header */
+	/* Block header; the count is patched when the body ends */
 	emit1(AST_BLOCK);
 	emit1(0);
-	emit1(popFuncCnt());
+	funcBodyCntOff = astTell();
+	emit1(0);
 }
 
 /*

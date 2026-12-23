@@ -272,55 +272,16 @@ came from, so a regression leads back to the original.
   `.1` and `.2` after diagnosing an error, and `c1` reads them without
   complaint.  Check the status, not the file.
 
-## Floating point is gone, and `float` is an ordinary word
+## Floating point is back, on the `float.s` representation
 
-There is no float or double type, no float constants, no float rules
-and no float helpers.  The two words were taken out of the keyword
-table rather than left as types that gripe, so a program that has to
-port floating point code can name its own representation with them:
-
-	struct myflt { unsigned long bits; };
-	typedef struct myflt double;
-
-It gives up binary operators on the type - and structure assignment
-and structure return, which the compiler does not have anyway - so its
-arithmetic has to be calls taking pointers.  `libsrc/include/math.h`
-says so and nothing else; `float.h` could not have said anything, as
-every limit it defined was itself a float constant.
-
-The assembler lost `.deff` too.  It had been assembling float literals
-to IEEE 754, and that was never the right thing to build in: the Z80
-machines that shipped with a floating point unit did not agree on a
-format, and neither did the BASIC ROMs.  Choosing one in the assembler
-made a decision that belongs to the program.
-
-`libf` is the software float a program links when it wants one — `libf.a`.
-`FLOAT` is an `unsigned long` holding a
-1-sign / 7-exponent (bias 64) / 24-mantissa value; `float.c` is the
-arithmetic, `mathf.c` the elementary functions, `fbcd.s` and `finc.s`
-the older assembly helpers (kept, but no longer called by the C code).
-It is work in progress: the arithmetic passes a host-side smoke test,
-but `fatof` parses a fraction as `d * tenth` (0.1 is inexact in this
-format), so `ftoa(fatof("3.5"), 2)` prints "3.49".  The defect and the
-intended fix are in `src/libf/README`.
-
-Three things worth knowing before touching this again:
-
-* **Token codes 23, 130 and 131 are vacant, not reused.**  `token_props`
-  is indexed by token number and `.x` streams carry these codes, so
-  renumbering would silently reinterpret both.
-* **The packed keyword recognizer regenerates.**  `mkkw` recomputes the
-  trie and its skip counts; removing an entry needs no hand editing.
-* **libc keeps the float sources but does not build them.**  `fnum.c`
-  and `atof.c` stay in as stubs so printf and scanf still link, and a
-  program overrides either by linking its own - its object satisfies
-  the reference before the linker reaches the archive.  `doprnt` hands
-  `%e %f %g` to `_fnum` by address, `doscan` likewise.
-
-The two tests for it are in `tests/`, not `tests/run`: a file that
-typedefs `double` cannot compile under gcc or zc3, where the word is
-still reserved, and everything in `tests/run` has to build under all
-three.
+`float` and `double` remain ordinary identifiers, not lexer keywords.  Including
+`<float.h>` typedefs both to `long`, and pass0 marks those declarations and
+rewrites their operators to calls into `libfloat.a` (`fadd`, `fsub`, `fmul`,
+`fdiv`, `fneg`, `feq`, `fne`, `flt`, `fle`, `fgt`, `fge`).  The representation is
+the 1-sign / 7-exponent (bias 64) / 24-mantissa `float.s` format.  `libfloat.a`
+also supplies float-aware `_fnum`/`_atof` and the formatted I/O built on them,
+so programs link `-lfloat`.  Mixed float and non-float operands are rejected by
+pass0 rather than converted implicitly.
 
 ## Open, roughly by how much they matter
 

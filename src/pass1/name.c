@@ -6,14 +6,15 @@
  * and popping for close.  very simple and fast
  */
 
-#include <stdlib.h>
+#include "p1mem.h"
 #include "p1core.h"
+#include "error.h"
 #include "p1name.h"
 #include "p1stmt.h"
 #include "p1lex.h"
 #include "p1pblk.h"
 
-#ifndef CCC
+#ifdef __GNUC__
 char *kindname[] = {
     "prim", "etag", "stag", "utag", "vari", "elem", "tdef", "fdef",
     "bitf", "farg", "locl"

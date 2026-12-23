@@ -53,7 +53,7 @@ make host          # just the host compiler; the runtime is `make target`
 |------|----------|
 | `desthost/bin/ccc` | the driver; compiles **for** the Z80 |
 | `desthost/libexec` | `pass0`, `c0`, `c1`, `peep`, `asz`, `mxld`, `astpp` |
-| `desthost/lib` | the Z80 runtime: `libc.a`, `libu.a`, `libcpm.a`, `libcpmp.a`, `libccc.a`, `libf.a`, `crt0.o`, `crtcpm.o` |
+| `desthost/lib` | the Z80 runtime: `libc.a`, `libu.a`, `libcpm.a`, `libcpmp.a`, `libccc.a`, `libfloat.a`, `crt0.o`, `crtcpm.o` |
 | `desthost/usr/include` | target headers for Micronix |
 | `desthost/lib/include` | the same headers in the flat layout, plus the CP/M `stdio.h` overlay |
 
@@ -95,7 +95,7 @@ make -C src cpm
 | Path | Contents |
 |------|----------|
 | `destcpm/bin` | `cpp.com` / `pass0.com`, `c0.com`, `c1.com`, `peep.com`, `asz.com`, `ld.com`, `ccc.com` |
-| `destcpm/lib` | `libc.a`, `libcpm.a`, `libcpmp.a`, `libccc.a`, `libf.a`, `crtcpm.o` |
+| `destcpm/lib` | `libc.a`, `libcpm.a`, `libcpmp.a`, `libccc.a`, `libfloat.a`, `crtcpm.o` |
 | `destcpm/include` | the CP/M headers and the generic target headers |
 
 `ccc.com` runs in a 62K CP/M 3 TPA. It has no `fork`, so it writes the whole
@@ -169,7 +169,7 @@ same sources; the target layer differs.
 | `src/libc` | `libc.a` | the pure C library: string, ctype, malloc/free, qsort, `_doprnt`/`_doscan`, `sprintf`/`sscanf`, the `q*` long helpers, and the frame helpers `fent*`/`fex*`, `tramp*`, `rcsv` |
 | `src/libu` | `libu.a`, `crt0.o` | Micronix: `rst 08h` syscall wrappers, `_exit`, `crt0`, and the FILE layer (`fopen`, `printf`, `fgetc`, `fputc`, `cleanup`) |
 | `src/libcpm` | `libcpm.a`, `libcpmp.a`, `crtcpm.o` | CP/M: the full runtime with stdio and drive/user file names, and the minimal pass-only runtime |
-| `src/libf` | `libf.a` | software floating point, represented as an `unsigned long` bit pattern; work in progress (ccc has no `float`/`double` type) |
+| `src/libfloat` | `libfloat.a` | software floating point and float-aware formatted I/O; pass0 lowers `float`/`double` operators to helpers, format from `float.s`; link with `-lfloat` |
 | `src/ccclib` | `libccc.a` | `fmtstr`, `fmtlong`, `libutil`: shared by every pass and tool |
 | `src/include` | — | target headers for the Micronix/generic side |
 | `src/cpm/include` | — | CP/M headers; `stdio.h` is the CP/M FILE layout (`_NFILE`, `_IOBINARY`, five-field FILE) |
@@ -541,13 +541,13 @@ desthost/libexec    pass0, c0, c1, peep, asz, mxld, astpp
 layer 1 just produced*, in this order:
 
 ```
-include → ccclib (z80) → libc → libu → libf → libcpm
+include → ccclib (z80) → libc → libu → libfloat → libcpm
 ```
 
 It installs the archives and startup objects in `desthost/lib`:
 
 ```
-libc.a  libu.a  libcpm.a  libcpmp.a  libccc.a  libf.a
+libc.a  libu.a  libcpm.a  libcpmp.a  libccc.a  libfloat.a
 crt0.o  crtcpm.o
 ```
 
@@ -575,7 +575,7 @@ the bootstrap. For each directory in `MXDIRS` (`cpp`, `pass1`, `pass2`,
 destmicronix/bin        ccc, nm, size, wslib
 destmicronix/libexec    pass0, c0, c1, peep, asz, ld
 destmicronix/lib        libc.a, libu.a, libcpm.a, libcpmp.a,
-                        libccc.a, libf.a, crt0.o, crtcpm.o
+                        libccc.a, libfloat.a, crt0.o, crtcpm.o
 destmicronix/include    Micronix target headers
 destmicronix/usr/include
 destmicronix/lib/include  flat headers + CP/M stdio overlay for -cpm
@@ -610,7 +610,7 @@ tools  → asz.com, ld.com, ccc.com   (link the full libcpm)
 `make target` has already installed the CP/M runtime and headers:
 
 ```
-destcpm/lib      libc.a, libcpm.a, libcpmp.a, libccc.a, libf.a, crtcpm.o
+destcpm/lib      libc.a, libcpm.a, libcpmp.a, libccc.a, libfloat.a, crtcpm.o
 destcpm/include  CP/M headers and the generic target headers
 ```
 
@@ -679,7 +679,7 @@ src/ccclib         libccc.a: fmtstr, fmtlong, libutil
 src/libc           libc.a: pure C library, q* long helpers, frame helpers
 src/libu           libu.a + crt0.o: Micronix syscalls, FILE layer
 src/libcpm         libcpm.a / libcpmp.a + crtcpm.o: CP/M runtime
-src/libf           libf.a: software float (WIP)
+src/libfloat       libfloat.a: software float, float-aware formatted I/O
 src/tools          asz, ld, nm, ar, size, ccc, astpp
 src/include        target headers (Micronix/generic)
 src/cpm/include    CP/M headers, CP/M FILE layout
@@ -700,7 +700,7 @@ attic              obsolete code, kept for reference
 | [`src/pass2/STACK.md`](src/pass2/STACK.md) | frame layout, prologue/epilogue tables, register variables |
 | [`src/libc/QLONG.md`](src/libc/QLONG.md) | the 32-bit register convention |
 | [`src/RESTRICTIONS.md`](src/RESTRICTIONS.md) | the language subset, the BC-saving invariant, codegen-friendly habits |
-| [`src/RUNTIME.md`](src/RUNTIME.md) | runtime layout, the hand-written assembly rules, float status |
+| [`src/RUNTIME.md`](src/RUNTIME.md) | runtime layout, the hand-written assembly rules, float support |
 | [`src/libcpm/README`](src/libcpm/README) | CP/M drive/user file names, include mapping |
 | [`src/libu/README.md`](src/libu/README.md) | Micronix syscalls and `_fdpos` position tracking |
 | [`src/tools/WS.md`](src/tools/WS.md) | the object file and archive formats, relocation encoding |

@@ -18,6 +18,9 @@ struct local;
 
 struct local *findInLocals(struct name *want);
 int isAssignOp(unsigned char op);
+void emitChild(struct expr *e);
+void cmpunsigned(struct expr *e);
+int sideeffect(struct expr *e);
 char dchainreg(struct expr *e);
 int truncok(unsigned char op);
 int bytevalued(struct expr *e);

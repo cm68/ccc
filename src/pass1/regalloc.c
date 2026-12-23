@@ -1,10 +1,11 @@
 /*
  * Register allocation and frame offset assignment for locals
  */
-#include <stdlib.h>
+#include "p1null.h"
 #include "p1core.h"
+#include "error.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1stmt.h"
 #include "p1lex.h"
 
@@ -34,7 +35,7 @@ assignFrmOff(struct name *func)
 
 	/* Parameters: positive offsets starting at +4 (skip saved FP + ret addr) */
 	off = 4;
-	for (p = func->type->elem; p; p = p->next) {
+	for (p = fnparamsGet(func); p; p = p->next) {
 		if (p->type->size == 0)
 			continue;  /* skip void */
 		if (p->id) {

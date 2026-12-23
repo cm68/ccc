@@ -226,7 +226,7 @@ cpp and do not appear in the AST.
 | `v` | void | 0 bytes | void |
 
 `widthName()` also spells `p` (ptr), `f` (float), and `d` (double), but cc1's
-`typeSfx()` never emits them: ccc has no floating point, and pointers emit `s`.
+`typeSfx()` never emits them: floats are represented as `l`/`L`, and pointers emit `s`.
 
 ## Implementation
 

@@ -4,11 +4,9 @@ The routines pass2 emits calls to, implemented in `libsrc/libc`. These are the
 operations too big to inline on a Z80 — 32-bit arithmetic, 16-bit multiply and
 divide, frame setup and teardown, and switch dispatch.
 
-> **There are no floating-point helpers here.** ccc has no floating point:
-> `float` and `double` are not keywords, and a float literal is rejected by the
-> lexer. `libsrc/libc` still contains float routines (`float.s`, `asfloat.s`,
-> `ftol.s`, …) because they are archived for the Hi-Tech compiler `zc3`, but
-> pass2 cannot emit a call to any of them.
+> **Float helpers are in `libfloat.a`, not `libc.a`.** pass0 lowers `float`/
+> `double` operators to `fadd/fsub/fmul/fdiv/fneg` and `feq/...` calls; pass2
+> sees those as ordinary long calls. Link with `-lfloat` to resolve them.
 >
 > **The Hi-Tech long helpers are not these either.** `ladd`, `almul`, `aldiv`,
 > `allsh`, `lrelop` and the rest take their operands in HL:DE and on the stack.

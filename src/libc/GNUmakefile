@@ -63,7 +63,7 @@ SRCS = abs.s allsh.s alrsh.s asallsh.s asalrsh.s asar.s strdup.s \
 #
 # asfloat.s float.s frelop.s frexp.s frndint.s ftol.s ltof.s are not
 # built.  pass2 no longer emits calls to any of them.  fbcd.s and
-# finc.s moved to libf, where their deff constants are now spelled as
+# float.s is built by libfloat, where the helpers and float-aware I/O live; finc.s, fbcd.s are not built
 # defb.
 #
 

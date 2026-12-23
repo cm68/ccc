@@ -24,7 +24,7 @@ extern int errno;
  * byte in A.  Saying unsigned char here made the call pass fd in A to
  * a routine reading L.
  */
-extern int seekraw(int fd, int offset, int whence);
+extern long seekraw(int fd, unsigned offset, int whence);
 
 long
 lseek(unsigned char fd, long offset, int whence)
@@ -61,13 +61,13 @@ lseek(unsigned char fd, long offset, int whence)
 		return -1;
 	}
 	if (pos >> 9) {
-		if (seekraw(fd, (int)(pos >> 9), 3) < 0)
+		if (seekraw(fd, (unsigned)(pos >> 9), 3) < 0)
 			return -1;
 		if ((int)pos & 511)
-			if (seekraw(fd, (int)pos & 511, 1) < 0)
+			if (seekraw(fd, (unsigned)pos & 511, 1) < 0)
 				return -1;
 	} else {
-		if (seekraw(fd, (int)pos, 0) < 0)
+		if (seekraw(fd, (unsigned)pos, 0) < 0)
 			return -1;
 	}
 	_fdpos[fd] = pos;

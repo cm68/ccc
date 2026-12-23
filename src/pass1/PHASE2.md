@@ -311,7 +311,7 @@ literal's data goes to `.2` in phase 1 and the AST refers to it with a `SYM`.
 
 **Everything address-valued — pointer, array, function — emits `s`**, because
 the value is a 16-bit address whatever its element size. There are no `f`,
-`d`, `p`, `a`, or `r` suffixes; ccc has no floating point.
+`d`, `p`, `a`, or `r` suffixes; floats are 32-bit `l`/`L` longs.
 
 ## Label Naming Conventions
 

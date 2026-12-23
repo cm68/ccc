@@ -83,7 +83,14 @@ caller's BC out of reach. `bmove` is the example.
 
 ## Float
 
-`libc` contains floating-point routines (`float.s`, `asfloat.s`, `ftol.s`,
-`ltof.s`, `frelop.s`, and the `.c` math functions). **ccc cannot call any of
-them**: it has no floating point, `float` and `double` are not keywords, and a
-float literal is rejected by the lexer. They are here for zc3.
+`libfloat.a` supplies the float runtime.  A `float` or `double` is a 32-bit
+long in the format `libc/float.s` defines (sign, 7-bit exponent biased at 64,
+24-bit mantissa).  `src/include/float.h` typedefs the two names; they remain
+ordinary identifiers until a source includes that header (or writes the
+typedef itself), which is also how pass0 recognizes float declarations.
+Pass0 rewrites float operators to calls into `libfloat.a` (`fadd`, `fsub`,
+`fmul`, `fdiv`, `fneg`, `feq`, `fne`, `flt`, `fle`, `fgt`, `fge`), converts
+float literals to the same long format, and rejects mixed float/non-float
+operands.  Link with `-lfloat` to get the helpers and the float-aware
+`_fnum`/`_atof` formatted I/O (`%e`, `%f`, `%g` on printf/scanf).  There is no
+implicit conversion to or from integers; helper calls are ordinary long calls.

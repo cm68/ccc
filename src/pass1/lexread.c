@@ -16,36 +16,12 @@
  *   NEWLINE (117): 117 (line increment by 1)
  *   ASMSTR (118):  118 + 2-byte LE length + bytes
  */
-#include <stdlib.h>
-#include <string.h>
+#include "p1sys.h"
 #include "p1core.h"
+#include "lexeme.h"
+#include "error.h"
 #include "p1name.h"
 #include "p1lex.h"
-/*
- * two constants are all fcntl.h and unistd.h were bought for, and
- * on the 64K machine a header's macro and intern load is charged
- * to every file that names it - see the footprint gate.
- */
-#ifdef CCC
-#define O_RDONLY 0
-#define SEEK_SET 0
-extern int open();
-/*
- * lseek and close take a byte descriptor first on Micronix, so the
- * calls must carry the same prototypes the definitions were built
- * from: without them the calls are compiled for the word convention
- * and the linker rejects the marker against the arg8 definitions.
- */
-extern long lseek(unsigned char fd, long offset, int whence);
-#ifdef CPM
-extern int close(int fd);
-#else
-extern int close(unsigned char fd);
-#endif
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 #ifdef DEBUG
 unsigned long lexTokenCount = 0;  /* Token counter for debugging */
@@ -70,19 +46,11 @@ char strbuf[STRBUFSIZE];
 /* Globals for error reporting */
 char *filename;
 int lineno = 0;
-#ifdef CPM
-static char filenameBuf[48];
-#else
-static char filenameBuf[256];
-#endif
+static char filenameBuf[128];
 
 /* Input buffer */
 static int lexFd = -1;
-#ifdef CPM
-static unsigned char lexBuf[96];
-#else
-static unsigned char lexBuf[512];
-#endif
+static unsigned char lexBuf[128];
 static int lexPos = 0;
 static int lexValid = 0;
 /*
@@ -355,14 +323,19 @@ again:
  * Shift the lookahead down.  A structure assignment is what this
  * wants to be, and the compiler does not have those - they are on the
  * list of things this tree may not use, precisely so that it can
- * compile itself.  So the fields go across one at a time, the union
- * through its widest member, which covers every other.
+ * compile itself.  So the fields go across one at a time; preserve
+ * the pointer member for string tokens instead of copying the union
+ * through the numeric member, which loses pointer provenance on
+ * capability hosts.
  */
 void
 shifttok(void)
 {
 	cur.type = next.type;
-	cur.v.numeric = next.v.numeric;
+	if (next.type == STRING || next.type == ASM)
+		cur.v.str = next.v.str;
+	else
+		cur.v.numeric = next.v.numeric;
 	curStart = nextStart;
 }
 
@@ -392,15 +365,19 @@ lexSeek(long off)
 }
 
 /*
- * The scores cpp put in the .n sidecar: one bit per id, set when the
- * stream mentions that name exactly once.  A name mentioned once is
- * mentioned only where it is declared, so nothing refers to it and a
- * declaration of it need not be remembered - see declaration(), which
- * is where the entry is dropped instead of kept.
+ * The scores cpp put in the .nam sidecar, at 2 + 2N, beside the names
+ * c1 opens for spellings: one bit per id, set when the stream mentions
+ * that name exactly once.  A name mentioned once is mentioned only
+ * where it is declared, so nothing refers to it and a declaration of
+ * it need not be remembered - see declaration(), which is where the
+ * entry is dropped instead of kept.
  *
- * Nothing here is required.  If the sidecar is missing or short (cpp
- * run without -j, a hand-made .x), the map stays empty, idOnce says
- * no to everything, and c0 keeps every name as it always did.
+ * Nothing here is required.  If the sidecar is missing or short (a
+ * hand-made .x), the map stays empty, idOnce says no to everything, and
+ * c0 keeps every name as it always did.  What it must not do is look
+ * for the wrong file: this read base.n, which pass0 has never written,
+ * so every name was kept and a header of unused prototypes was charged
+ * to the heap at about 27 bytes apiece.
  */
 static unsigned char *scoreMap;
 static unsigned short scoreN;
@@ -408,17 +385,19 @@ static unsigned short scoreN;
 static void
 loadScores(char *fn)
 {
-	char nf[64];
+	char nf[128];
+	char *dot;
 	unsigned char b[2];
 	int fd, nb, n;
 
 	n = strlen(fn);
-	if (n < 3 || n >= (int)sizeof(nf))
+	if (n < 3 || n + 3 > (int)sizeof(nf))
 		return;
 	strcpy(nf, fn);
-	if (nf[n - 2] != '.')		/* base.x -> base.n */
+	dot = strrchr(nf, '.');
+	if (!dot)			/* base.x -> base.nam */
 		return;
-	nf[n - 1] = 'n';
+	strcpy(dot, ".nam");
 
 	fd = open(nf, O_RDONLY);
 	if (fd < 0)

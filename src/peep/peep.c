@@ -8,9 +8,11 @@
  *
  * It is a window and not the whole file because this has to run on the
  * Z80 eventually, and the largest thing the compiler compiles produces
- * a .s of over two hundred kilobytes.  Nothing here needs more than a
- * dozen lines of context: the longest pattern is a run of eight inc sp
- * and the pop that follows it.
+ * a .s of over two hundred kilobytes.  Sixty-four lines of lookahead
+ * cover the longest runs worth collapsing - stack cleanup, repeated
+ * shifts, and the pairs a rewrite itself exposes - at the cost of
+ * holding more line text at once; the footprint guard measures what
+ * that leaves on the target.
  */
 #include <stdio.h>
 #include <string.h>
@@ -18,13 +20,37 @@
 #include <unistd.h>
 #include "peep.h"
 
-struct line win[WINDOW];
+/*
+ * The window is a sliding ring.  win is a pointer into a buffer twice
+ * the window's size, and it steps forward as lines leave; deleting the
+ * head is then one pointer move instead of shuffling the whole window
+ * down a slot.  Every win[i] elsewhere reads through the pointer the
+ * same as an array, so only delline/insline know it moves.  When the
+ * head nears the end of the buffer the window is slid back to the
+ * front - a memcpy every WINDOW lines, not a shuffle every line.
+ */
+static struct line winbuf[2 * WINDOW];
+struct line *win = winbuf;
 int nwin = 0;
 int verbose = 0;
+
+/* slide the live window back to the front of the buffer */
+static void
+compact(void)
+{
+	if (win != winbuf) {
+		memcpy(winbuf, win, nwin * sizeof(struct line));
+		win = winbuf;
+	}
+}
 
 static FILE *in;
 static FILE *out;
 static int ateof = 0;
+
+/* the poolmap scratch area, reused across lines (see main) */
+static char *mapped;
+static int mapped_sz;
 
 /*
  * Where the output stands, counted here rather than asked of stdio.
@@ -207,12 +233,22 @@ readline(int i)
 	}
 }
 
-/* top up the window */
+/* top up the window.  It fills to one short of the slot count, so a
+ * rule that grows its match by a line - r_autozero's xor a - always has
+ * somewhere to put it. */
 void
 fill(void)
 {
-	while (nwin < WINDOW && readline(nwin))
+	while (nwin < WINDOW - 1) {
+		/* the slot readline will take must not own anything: the
+		 * window has slid forward, so it is a slot from further up
+		 * the buffer, left over from before a compaction */
+		win[nwin].text = 0;
+		win[nwin].key = 0;
+		if (!readline(nwin))
+			break;
 		nwin++;
+	}
 }
 
 /* drop n lines starting at i */
@@ -223,17 +259,24 @@ delline(int i, int n)
 
 	for (j = i; j < i + n && j < nwin; j++)
 		freeline(j);
-	for (j = i; j + n < nwin; j++) {
-		win[j].text = win[j + n].text;
-		win[j].key = win[j + n].key;
-		win[j].kind = win[j + n].kind;
+	if (i == 0) {
+		/* the head leaves: step the window, nothing moves */
+		win += n;
+	} else {
+		for (j = i; j + n < nwin; j++) {
+			win[j].text = win[j + n].text;
+			win[j].key = win[j + n].key;
+			win[j].kind = win[j + n].kind;
+		}
+		/* the slots that fell off the end no longer own anything */
+		for (j = nwin - n; j < nwin && j < WINDOW; j++) {
+			win[j].text = 0;
+			win[j].key = 0;
+		}
 	}
 	nwin -= n;
-	/* the slots that fell off the end no longer own anything */
-	for (j = nwin; j < nwin + n && j < WINDOW; j++) {
-		win[j].text = 0;
-		win[j].key = 0;
-	}
+	if (win >= winbuf + WINDOW)
+		compact();
 }
 
 /*
@@ -299,7 +342,7 @@ insline(int i, char *s)
  * pass2 already emits rely on - and the q entries are left alone: a
  * long first argument spills two words and earns its frame.
  */
-extern long n_noframe;		/* the counter lives with the others */
+extern int n_noframe;		/* the counter lives with the others */
 extern long saved;
 
 /*
@@ -574,6 +617,27 @@ usage(void)
 	exit(1);
 }
 
+struct vstate vbase;
+
+/*
+ * Forward $+N branch targets poison the value state.
+ *
+ * A $+N branch - "jr $+3", "jp m,$+7" - skips N bytes and lands on an
+ * instruction that control reaches by the jump as well as by falling
+ * through.  The value state advanced along the fall-through is not what
+ * the jump's path leaves behind, so any constant it claims a register
+ * holds is wrong there.  Every instruction is at least one byte, so N
+ * bytes cover at most N instructions, and resetting the value state for
+ * N instructions past such a branch is a sound upper bound: the target,
+ * at byte N, is always inside that window.  Backward $-$ branches loop,
+ * not join, so they are left alone.
+ *
+ * vskip counts the instructions still inside the window, decremented as
+ * each is emitted; while it is non-zero the value state is reset before
+ * every rule looks at it.
+ */
+static int vskip;
+
 int
 main(int argc, char **argv)
 {
@@ -593,39 +657,34 @@ main(int argc, char **argv)
 	if (!inf || !outf)
 		usage();
 
-	in = fopen(inf, "r");
-	if (!in) {
-		fprintf(stderr, "peep: cannot open %s\n", inf);
-		exit(1);
-	}
-	out = fopen(outf, "w");
-	if (!out) {
-		fprintf(stderr, "peep: cannot create %s\n", outf);
-		exit(1);
-	}
-#ifdef CCC
 	/*
 	 * The target's stdio has CP/M text mode in it: a \r slipped in
 	 * ahead of every \n on the way out, \r eaten and ctrl-Z taken
 	 * for the end on the way in.  This is a byte-for-byte rewrite
-	 * of an LF-only file - what comes out must be what went in,
-	 * less what the rules removed - so both streams run binary.
-	 * The host's stdio has no such mode and no such flag.
-	 */
-	/*
-	 * _IOBINARY is gone from the Micronix header: nothing ever
-	 * tested it, and its bit is _IORW now.  CP/M's header still
-	 * has it, and CP/M's stdio still has the text translation it
-	 * guards.  The assembler this feeds is a text assembler, but
-	 * the pipeline's .s is LF-only and the peep is a byte rewrite:
-	 * let the bytes through untouched and let the assembler's own
-	 * fgets see the LF.
+	 * of an LF-only file, and nfover patches the output by absolute
+	 * offsets counted in bytes written - a \r the stdio inserts is a
+	 * byte outcnt never saw, and every patch after the first lands
+	 * a little further behind.  The host's stdio has no translation
+	 * and needs no flag; the CP/M one does.
 	 */
 #ifdef CPM
-	in->_flag |= _IOBINARY;
-	out->_flag |= _IOBINARY;
+	in = fopen(inf, "rb");
+#else
+	in = fopen(inf, "r");
 #endif
+	if (!in) {
+		fprintf(stderr, "peep: cannot open %s\n", inf);
+		exit(1);
+	}
+#ifdef CPM
+	out = fopen(outf, "wb");
+#else
+	out = fopen(outf, "w");
 #endif
+	if (!out) {
+		fprintf(stderr, "peep: cannot create %s\n", outf);
+		exit(1);
+	}
 
 	/*
 	 * Before the window starts: find the literal blocks that spell
@@ -634,8 +693,15 @@ main(int argc, char **argv)
 	 */
 	poolscan(in);
 
+	vinit(&vbase);
 	fill();
 	while (nwin > 0) {
+		/*
+		 * Still inside a $+N branch's skip: the value state is not
+		 * trustworthy here, so make the rules see it unknown.
+		 */
+		if (vskip > 0 && win[0].kind == L_INSN)
+			vreset(&vbase);
 		if (poolskip(win[0].key)) {
 			/* a merged literal: the label and its data go */
 			delline(0, 1);
@@ -651,17 +717,45 @@ main(int argc, char **argv)
 			 * Sized to the line in hand: poolmap can only grow it
 			 * by the digits a remapped strN gains, and it stops
 			 * short of the end it is given.
+			 *
+			 * The buffer is one scratch area reused line to line,
+			 * grown to the longest line seen.  Every significant
+			 * line used to pay a malloc and a free for it - a
+			 * third of the pass's allocation churn - and nfemit
+			 * never keeps the pointer, so reuse is safe.
 			 */
 			int sz = strlen(win[0].text) + 64;
-			char *mapped = malloc(sz);
 
-			if (!mapped) {
-				fprintf(stderr, "peep: out of memory\n");
-				exit(1);
+			if (sz > mapped_sz) {
+				mapped = realloc(mapped, sz);
+				if (!mapped) {
+					fprintf(stderr, "peep: out of memory\n");
+					exit(1);
+				}
+				mapped_sz = sz;
 			}
 			poolmap(win[0].text, mapped, sz);
 			nfemit(mapped, win[0].key);
-			free(mapped);
+			if (win[0].kind == L_LABEL)
+				vreset(&vbase);
+			else if (win[0].kind == L_INSN) {
+				int bo;
+
+				vnext(&vbase, win[0].key);
+				/*
+				 * A forward $+N branch poisons the value state
+				 * for the N instructions its target can span.  N
+				 * is a byte offset and every instruction is at
+				 * least a byte, so it over-counts, which is the
+				 * safe direction.  max() keeps a longer window
+				 * from an enclosing branch still in force.
+				 */
+				if (branchoffset(win[0].key, &bo) && bo > 0 &&
+				    bo > vskip)
+					vskip = bo;
+				if (vskip > 0)
+					vskip--;
+			}
 			delline(0, 1);
 		}
 		fill();

@@ -65,21 +65,8 @@ typedef unsigned long dword;
  * half-block reads cost a few extra syscalls and no correctness.
  */
 #define TBSIZE 256
-/*
- * On CP/M the image has to leave the heap room for the source.
- * pass0's own buffers are part of the image and the heap starts above
- * them, so every byte here is a byte the 62K TPA does not have.  The
- * host and Micronix builds can keep the wider ones.
- */
-#ifdef CPM
 #define MACBUF 512          /* macro line/expansion buffer - see macbuf_init */
 #define STRBUFSIZE 128      /* string/symbol/identifier buffer */
-#define CPMPATHLEN 64       /* output base and include path names */
-#else
-#define MACBUF 512          /* macro line/expansion buffer - see macbuf_init */
-#define STRBUFSIZE 256      /* string/symbol/identifier buffer */
-#define CPMPATHLEN 128      /* output base and include path names */
-#endif
 #define MAXSYMLEN 16        /* symbol buffer size (15 chars + null) */
 
 /*
@@ -106,13 +93,14 @@ typedef int error_t;
 #define ER_C_MA     12      /* macro argument count mismatch */
 #define ER_C_EV     13      /* bad enum */
 #define ER_C_PC     14      /* too many parameters */
+#define ER_C_FX     15      /* mixed float and non-float */
 /*
  * Warnings last, and named as such.  What made one used to be being
  * the highest-numbered code, so the next error added after it quietly
  * turned the warning above it into a failure.
  */
-#define ER_W_FIRST  15
-#define ER_W_SYMTRUNC 15    /* symbol truncated */
+#define ER_W_FIRST  16
+#define ER_W_SYMTRUNC 16    /* symbol truncated */
 #define ER_LAST     ER_W_SYMTRUNC
 
 /*
@@ -330,13 +318,15 @@ extern void hexdump(char *tag, char *h, int l);
 #endif
 extern long parseConst(token_t stop);
 /* norm.c/cfold.c: the fold replay queue's shared bound */
-#define SZQ_MAX 22	/* >= CFSV_MAX + 1: a bail replays all */
+#define SZQ_MAX 41	/* >= CFSV_MAX + 1: a bail replays all */
 void dofold(struct token *t);
 void reginit(void);
 unsigned short stfind(char *tag);
 void stadd(char *tag, unsigned short size);
 void vadd(char *name, unsigned short total, unsigned short elem,
     unsigned short deref);
+void vflt(char *name);
+int vfltfind(char *name);
 void vpop(void);
 unsigned short kwsz(unsigned char c, unsigned short base);
 int szkw(unsigned char c);

@@ -59,11 +59,17 @@ ZCC_ASMEXT = s
 #
 SIZEDIR = sizecheck-$(ZCC)
 
-SOURCES = pass1.c error.c lexread.c fold.c pfx.c post.c name.c init.c istream.c eutil.c \
-	expr.c parse.c pblock.c pstmt2.c swcnt.c decl.c type.c tparse.c declare.c outast.c outh.c outfn.c regalloc.c util.c
+SOURCES = decl.c declprs.c declare.c error.c eutil.c expr.c fold.c init.c \
+	istream.c lexread.c name.c outast.c outfn.c outh.c parse.c pass1.c \
+	pblock.c pfx.c post.c pstmt2.c regalloc.c skip.c swcnt.c tparse.c \
+	type.c util.c
 OBJECTS = $(SOURCES:.c=.o)
 
-HEADERS = cc1.h token.h enumlist.h error.h debug.h
+HEADERS = astops.h cc1.h debug.h enumlist.h error.h format.h lexeme.h \
+	lexops.h libutil.h p1base.h p1const.h p1core.h p1emit.h p1expr.h \
+	p1exprd.h p1exprs.h p1io.h p1lex.h p1mem.h p1name.h p1named.h \
+	p1null.h p1outh.h p1parse.h p1pblk.h p1scope.h p1sig.h p1stmt.h \
+	p1str.h p1swcnt.h p1sys.h p1type.h token.h
 
 GENERATED = enumlist.h error.h debug.h dbgtags.c
 
@@ -78,7 +84,7 @@ enumlist.h: token.h GNUmakefile
 	tr -d '[:blank:]' | \
 	awk '/[A-Z]+/ {printf("check(%s);\n", $$1);}' >>enumlist.h
 
-dbgtags.c debug.h: ./makedebug.sh
+dbgtags.c debug.h: ./makedebug.sh ./makedebug.awk $(SOURCES)
 	./makedebug.sh
 
 error.h: errorcodes ./makeerror.awk

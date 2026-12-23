@@ -27,10 +27,9 @@ SUBMAKE = $(MAKE) CC=$(CC) TOP=$(TOP)
 # and no half-built directory left behind to confuse the next build.
 # Putting it back is the same edit in reverse.
 #
-# The CP/M runtime is back in TARGETDIRS.  The CP/M driver, the CP/M
-# tools and the cpm3 simulator are not in HOSTDIRS yet; the CP/M target
-# is being brought back up from the ccc tree, and the old tabled bits
-# stay out until they are ported and tested.
+# The CP/M target shares the same source tree: its passes, tools and
+# runtime are built by the host cross compiler into destcpm, and the
+# cpm3 simulator is built on demand by the selfcheck/selfhost targets.
 #
 
 # Host: what runs on the build machine, installed into unix/.  ccclib
@@ -40,7 +39,7 @@ HOSTDIRS = ccclib cpp pass1 pass2 peep tools
 
 # Target: the Z80 runtime, compiled by the compiler the host phase
 # just installed, into micronix/.
-TARGETDIRS = include ccclib libc libu libf libcpm
+TARGETDIRS = include ccclib libc libu libfloat libcpm
 
 #
 # The order is forced.  The runtime is compiled BY this compiler -
@@ -92,7 +91,7 @@ selfcheck: cpm
 # whether or not CP/M is in the build lists today.  A cleanup list
 # that tracks the build list leaves droppings behind exactly when a
 # component is switched off, which is when nobody is looking.
-ALLDIRS = ccclib cpp pass1 pass2 peep tools cpm3 libc libcpm libu libf include
+ALLDIRS = ccclib cpp pass1 pass2 peep tools cpm3 libc libcpm libu libfloat include
 
 clean:
 	@for d in $(ALLDIRS); do $(SUBMAKE) -C $$d clean; done

@@ -1,17 +1,31 @@
 /*
  * AST serialization for second pass - binary format
  */
-#include <stdlib.h>
+#include "p1null.h"
 #include "p1core.h"
+#include "lexeme.h"
 #include "p1expr.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1lex.h"
 #include "p1outh.h"
 
 /* Forward declarations */
 extern int analyzeFunc(struct name *func);  /* regalloc.c */
 extern int frameSaveBase;                   /* regalloc.c */
+extern unsigned short intern(char *name);   /* util.c */
+
+/*
+ * The name kinds a SYM carries.  Only the function-scope static is a
+ * compound name (_@func.N) and needs interning; the others are already
+ * the unique id, so they ride the 2-byte payload directly and c1 spells
+ * them from the kind.  NK_* must match c1's expr.h.
+ */
+#define NK_GLOBAL   0	/* _@id   global / extern / file-scope static */
+#define NK_STATIC   1	/* _@func.N  function-scope static (interned) */
+#define NK_LABEL    2	/* L%d */
+#define NK_STRING   3	/* str%d */
+#define NK_LOCAL    4	/* @id */
 
 /* Current function's locals from phase 1 - for frm_off/reg lookup */
 struct local *curFuncLocals = NULL;
@@ -30,34 +44,7 @@ unsigned short curFuncId = 0;
 static char inLvalue;
 
 
-/*
- * Helper: emit child expression (if non-null)
- */
-void
-emitChild(struct expr *e)
-{
-	if (e)
-		emitExpr(e);
-}
 
-/*
- * pass2 takes the signedness of a comparison from its operands' width
- * letters, and an address arrives there as a plain sixteen bit integer
- * - a signed one, because pointers have no type of their own that far
- * down.  Two addresses either side of 0x8000 then compare backwards.
- *
- * Only the comparison needs saying: a store or a load of an address
- * does not care which way it would have been signed, and retyping
- * those would just miss the rules that already match them.  So the
- * ordered comparisons retype their own operands here, and nothing else
- * changes.  See SIGNEDPOINTER.
- */
-static void
-cmpunsigned(struct expr *e)
-{
-	if (e && e->type && (e->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
-		e->type = ushorttype;
-}
 
 /*
  * Emit an operand of an operator that works at width t, widening it
@@ -167,25 +154,6 @@ emitAssignRHS(unsigned char op, struct expr *e, struct type *t)
 	emitOperand(e, t);
 }
 
-/*
- * Does evaluating this subtree do anything besides produce a value?
- *
- * Asked of an lvalue that is about to be emitted a second time, so
- * the question is whether reading it twice is the same as reading it
- * once.  Anything that steps a variable, stores, or calls out is not,
- * and the answer has to be yes for the whole subtree - the address in
- * "*p++" is a plain DEREF at the top with the step underneath it.
- */
-static int
-sideeffect(struct expr *e)
-{
-	if (!e)
-		return 0;
-	if (e->op == INCR || e->op == DECR || e->op == CALL ||
-	    e->op == BFASSIGN || isAssignOp(e->op))
-		return 1;
-	return sideeffect(e->left) || sideeffect(e->right);
-}
 
 /*
  * Output an expression in paren-free format
@@ -276,27 +244,44 @@ emitExpr(struct expr *e)
 			}
 			break;
 		}
-		/* extern/global get underscore prefix */
+		/* extern/global/file-static: _@id, the id already unique */
 		if ((np->sclass & SC_EXTERN) ||
-		    (np->level == 1 && !(np->sclass & SC_STATIC)))
-			fmtstr(fullname, "_%s", nameOf(np->id));
-		else if (np->sclass & SC_STATIC)
-			staticName(fullname, np->id,
-			    np->level > 1 ? curFuncId : 0,
-			    np->static_id);
-		else if (np->static_id)
-			fmtstr(fullname, "L%d", np->static_id - 1);
-		else
-			fmtstr(fullname, "%s", nameOf(np->id));
-		emit1(SYM);
-		emitS(fullname);
+		    (np->level == 1 && !(np->sclass & SC_STATIC))) {
+			emit1(SYM);
+			emit1(NK_GLOBAL);
+			emit2(np->id);
+		} else if (np->sclass & SC_STATIC) {
+			/* function-scope static is _@func.N, the one
+			 * compound name: intern it.  File-scope static
+			 * is _@id, already unique. */
+			if (np->level > 1) {
+				staticName(fullname, np->id, curFuncId,
+				    np->static_id);
+				emit1(SYM);
+				emit1(NK_STATIC);
+				emit2(intern(fullname));
+			} else {
+				emit1(SYM);
+				emit1(NK_GLOBAL);
+				emit2(np->id);
+			}
+		} else if (np->static_id) {
+			emit1(SYM);
+			emit1(NK_LABEL);
+			emit2(np->static_id - 1);
+		} else {
+			emit1(SYM);
+			emit1(NK_LOCAL);
+			emit2(np->id);
+		}
 		break;
 
 	case STRING:
 		/* String literals - reference by name (already emitted in phase 1) */
 		np = (struct name *)e->var;
 		emit1(SYM);
-		emitS(nameOf(np->id));
+		emit1(NK_STRING);
+		emit2(np->id - SYNTH);
 		break;
 
 	case CALL:
@@ -349,6 +334,7 @@ emitExpr(struct expr *e)
 		emit1(BFEXTRACT);
 		emit1(np ? np->w.m.bitoff : 0);
 		emit1(np ? np->w.m.width : 0);
+		emit1(np ? typeSfx(np->type) : 's');
 		emitChild(left);
 		break;
 
@@ -358,6 +344,7 @@ emitExpr(struct expr *e)
 		emit1(BFASSIGN);
 		emit1(np ? np->w.m.bitoff : 0);
 		emit1(np ? np->w.m.width : 0);
+		emit1(np ? typeSfx(np->type) : 's');
 		emitChild(left);
 		emitChild(right);
 		break;

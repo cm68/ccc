@@ -4,9 +4,11 @@
  */
 
 #include "p1core.h"
+#include "lexeme.h"
+#include "error.h"
 #include "p1expr.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1lex.h"
 
 extern unsigned short curFuncId;	/* outast.c */

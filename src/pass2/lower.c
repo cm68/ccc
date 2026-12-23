@@ -14,6 +14,7 @@
  * for the whole translation unit.
  */
 #include "pass2.h"
+#include "label.h"
 #include "expr.h"
 #include "opcodes.h"
 #include "lexeme.h"
@@ -37,13 +38,14 @@ Expr *rewrite1(Expr *e);
 char *idxregname(unsigned char reg);
 #ifdef DEBUG
 #include "debug.h"
+
 extern short verbose;
 #endif
 
 
 Expr * donehl(Expr *e, unsigned char op);
 Expr * donea(Expr *e, unsigned char op);
-int ispow2(unsigned long n);
+unsigned char ispow2(unsigned long n);
 void matflag(unsigned char r);
 void normtree(Expr *e);
 Expr * step(Expr *e);
@@ -62,7 +64,7 @@ Expr * valtohl(Expr *e);
  * pass1's isBasicType emitted no comparison at all and jumped on
  * whatever flags the conjunct before it had left.
  */
-int
+unsigned char
 issymish(Expr *e)
 {
 	if (!e)
@@ -84,14 +86,14 @@ issymish(Expr *e)
  * arithmetic, which lands in HL and costs a register like any other
  * computed subexpression.
  */
-static int
+static unsigned char
 farslot(Expr *e)
 {
 	return e && e->op == LOCALVAR &&
 	    (e->u.var.off < -126 || e->u.var.off > 124);
 }
 
-int
+unsigned char
 islocdesc(Expr *e)
 {
 	if (!e)
@@ -166,7 +168,7 @@ keepchain(Expr *e)
  * the first is in HL when the second goes to load through it.  The
  * caller uses this to run the second one first.
  */
-int
+unsigned char
 needshl(Expr *e)
 {
 	if (!e || e->op != DEREF)
@@ -181,7 +183,7 @@ needshl(Expr *e)
  * check at the end of rewrite() asks the same question - this is that
  * test, named, so the places that have to ask it earlier can.
  */
-int
+unsigned char
 reduced(Expr *e)
 {
 	if (!e)
@@ -216,7 +218,7 @@ reduced(Expr *e)
  * register.  Only meaningful before the lvalue is reduced; afterwards
  * the same node means an address that was worked out.
  */
-int
+unsigned char
 isdestreg(Expr *e)
 {
 	if (!e)
@@ -258,7 +260,7 @@ baseop(unsigned char op)
 /*
  * Does evaluating this tree do anything besides produce a value?
  */
-int
+unsigned char
 sideeffect(Expr *e)
 {
 	if (!e)
@@ -302,7 +304,7 @@ dupableloc(Expr *e)
  * *(u+545)+8, the DEREF being the load of u.p.  A DEREF over a register
  * pointer or a literal address is not: the pointer is already in hand.
  */
-static int
+static unsigned char
 hasptrload(Expr *e)
 {
 	while (e) {
@@ -436,21 +438,44 @@ lowercompound(Expr *e)
 }
 
 /*
- * One arm of a ternary, landed in HL.  Wrapping it in ASSIGN(INHL, v)
- * reuses the whole =(H,...) rule set - which is what makes a constant
+ * One arm of a ternary, landed in HL - or, when the ternary's value is
+ * demanded as a byte, in A.  Wrapping it in ASSIGN(INHL/INA, v) reuses
+ * the whole =(H,...)/(A,...) rule set - which is what makes a constant
  * arm emit anything at all, and what puts both arms in one register so
  * the expression has a value wherever the branch went.
+ *
+ * w is the width the arm is landed at, not the arm's: a byte arm in an
+ * int ternary has to carry its sign to a word (SEXT/WIDEN), and a
+ * ternary demanded as a byte lands in A - a constant is masked to its
+ * low byte, anything wider truncates through =(A,<word>).  The SEXT/WIDEN
+ * here is the same widening RETURN gives a byte result.
  */
 void
-branchval(Expr *v)
+branchval(Expr *v, char w, unsigned char abyte)
 {
-	Expr *hl, *asn;
+	Expr *r, *asn;
 
 	if (!v)
 		return;
-	hl = mkcode(v->width, R_HL);
-	hl->op = INHL;
-	asn = mkbinary(ASSIGN, v->width, hl, v);
+	if (abyte) {
+		/*
+		 * A ternary whose value is wanted as a byte.  A constant arm
+		 * narrows to its own low byte; any other word arm reduces at
+		 * its own width and =(A,..) brings the low byte to A.
+		 */
+		if (v->op == NUMBER) {
+			v->u.val &= 0xff;
+			v->width = w;
+		}
+	} else if (ISBYTE(v->width) && ISWORD(w)) {
+		if (v->op == NUMBER)
+			v->width = w;
+		else
+			v = mkunary(ISSIGNED(v->width) ? SEXT : WIDEN, w, v);
+	}
+	r = mkcode(w, abyte ? R_A : R_HL);
+	r->op = abyte ? INA : INHL;
+	asn = mkbinary(ASSIGN, w, r, v);
 	setdest(asn, DEST_VALUE);
 	freeexpr(rewrite(asn));
 }
@@ -648,7 +673,6 @@ bytepair(Expr *e)
 	out("\tpop af\n");
 }
 
-
 /*
  * Park a word left operand (in HL) on the stack, reduce the right into
  * DE, and take the left back.  A compound assignment whose right side
@@ -733,7 +757,7 @@ docompound(Expr *e)
 {
 	unsigned char op = baseop(e->op);
 	char w = e->width;
-	int isbyte = ISBYTE(w);
+	unsigned char isbyte = ISBYTE(w);
 	Expr *addr, *val, *rhs, *sum, *n;
 	int keep;
 
@@ -765,19 +789,19 @@ docompound(Expr *e)
 	 */
 	if (isbyte && e->right->op == NUMBER) {
 		long m = e->right->u.val;
-		int bit;
+		unsigned char bit;
 
-		if (op == OR && (bit = ispow2(m & 0xff)) >= 0) {
+		if (op == OR && (bit = ispow2(m & 0xff)) > 0) {
 			out("\tset ");
-			outc('0' + bit);
+			outc('0' + bit - 1);
 			out(",(hl)\n");
-		} else if (op == AND && (bit = ispow2((~m) & 0xff)) >= 0) {
+		} else if (op == AND && (bit = ispow2((~m) & 0xff)) > 0) {
 			out("\tres ");
-			outc('0' + bit);
+			outc('0' + bit - 1);
 			out(",(hl)\n");
 		} else
-			bit = -1;
-		if (bit >= 0) {
+			bit = 0;
+		if (bit > 0) {
 			if (e->dest == DEST_VALUE || e->dest == DEST_STACK)
 				out("\tld a,(hl)\n");
 			else if (e->dest == DEST_FLAGS)
@@ -866,6 +890,115 @@ docompound(Expr *e)
 }
 
 /*
+ * Bitfield extract and insert: unsigned fields packed into a 16-bit
+ * word.  The work is done by the libc workers bfext and bfins
+ * (bitfield.s), which take the width and offset in a byte after the
+ * call - the call site is the address, the call, and that byte.
+ *
+ * bfaddr() and bfresult() are the two shapes both halves want.  Kept
+ * here rather than inline twice, they are what lets the feature fit
+ * beside the compiler at all: lower.c is already c1's largest module,
+ * and the arena that this compiler has to fit in is measured against
+ * it every self-host.
+ */
+static char bfetpl[] = "\tcall bfext\n\t.db $B\n";
+static char bfitpl[] = "\tcall bfins\n\t.db $B\n";
+
+/* Reduce the address to HL, or put it back and say no. */
+static int
+bfaddr(Expr *e)
+{
+	Expr *addr;
+
+	setdest(e->left, DEST_VALUE);
+	addr = rewrite1(e->left);
+	e->left = 0;
+	addr = valtohl(addr);
+	if (!addr || (addr->op != INHL &&
+	    !(addr->op == CODE && addr->u.var.reg == R_HL))) {
+		e->left = addr;
+		return 0;
+	}
+	freeexpr(addr);
+	return 1;
+}
+
+/* The field's value ends in HL; a byte-typed field also goes to A. */
+static Expr *
+bfresult(Expr *e, unsigned char w)
+{
+	Expr *n;
+
+	if (ISBYTE(w)) {
+		out("\tld a,l\n");
+		n = mkcode(w, R_A);
+		n->op = INA;
+	} else {
+		n = mkcode(w, R_HL);
+		n->op = INHL;
+	}
+	n->dest = e->dest;
+	freeexpr(e);
+	return n;
+}
+
+static Expr *
+dobfext(Expr *e)
+{
+	if (!bfaddr(e))
+		return 0;
+	emitasm(bfetpl, e);
+	return bfresult(e, e->width);
+}
+
+static Expr *
+dobfins(Expr *e)
+{
+	Expr *val, *n;
+	unsigned char w = e->width;
+
+	if (!bfaddr(e))
+		return 0;
+	out("\tpush hl\n");
+
+	setdest(e->right, DEST_VALUE);
+	val = rewrite(e->right);
+	e->right = 0;
+	if (val && val->op == INA) {
+		out("\tld l,a\n\tld h,0\n");
+		freeexpr(val);
+		val = mkcode(w, R_HL);
+		val->op = INHL;
+	} else {
+		val = valtohl(val);
+		if (val && val->op == INE) {
+			out("\tld l,e\n\tld h,0\n");
+			freeexpr(val);
+			val = mkcode(w, R_HL);
+			val->op = INHL;
+		}
+	}
+	if (!val || (val->op != INHL &&
+	    !(val->op == CODE && val->u.var.reg == R_HL))) {
+		freeexpr(val);
+		out("\tpop de\n");
+		nincomplete++;
+		out("; XXXXXX incomplete: bitfield value\n");
+		n = mkcode(w, R_HL);
+		n->op = INHL;
+		n->dest = e->dest;
+		freeexpr(e);
+		return n;
+	}
+	freeexpr(val);
+
+	/* bfins wants the address in HL and the value in DE */
+	out("\tpop de\n\tex de,hl\n");
+	emitasm(bfitpl, e);
+	return bfresult(e, w);
+}
+
+/*
  * Byte |= (1<<b) and &= ~(1<<b) where the byte is reached through an
  * index register or a register pointer: set b,(ix+d) / res b,(ix+d)
  * work the byte in place - no read, no store, and the address needs no
@@ -883,7 +1016,7 @@ trybitset(Expr *e)
 	char w = e->width;
 	Expr *loc, *n;
 	long m;
-	int bit, isres;
+	unsigned char bit, isres;
 	unsigned char reg = 0;	/* index register, 0 = none */
 	int off = 0;
 	int hl = 0;		/* the address is (or has moved to) HL */
@@ -891,9 +1024,9 @@ trybitset(Expr *e)
 	if (!op || !ISBYTE(w) || !e->right || e->right->op != NUMBER)
 		return 0;
 	m = e->right->u.val;
-	if (op == OR && (bit = ispow2(m & 0xff)) >= 0)
+	if (op == OR && (bit = ispow2(m & 0xff)) > 0)
 		isres = 0;
-	else if (op == AND && (bit = ispow2((~m) & 0xff)) >= 0)
+	else if (op == AND && (bit = ispow2((~m) & 0xff)) > 0)
 		isres = 1;
 	else
 		return 0;
@@ -950,7 +1083,7 @@ trybitset(Expr *e)
 		return 0;
 
 	out(isres ? "\tres " : "\tset ");
-	outc('0' + bit);
+	outc('0' + bit - 1);
 	if (hl) {
 		out(",(hl)\n");
 	} else {
@@ -1004,6 +1137,19 @@ landarg(Expr *a)
 	w = a->width;
 	if (w != 'l' && w != 'L')
 		w = 's';
+	/*
+	 * A signed byte promotes with its sign.  The ASSIGN rule that
+	 * lands a byte in HL pads the high half with zeroes, which is
+	 * right for unsigned and wrong for char, and C promotes char
+	 * arguments to int.  Doing it here and not as a conversion node
+	 * in c0's tree keeps the tight side of the compiler out of it.
+	 */
+	if (ISBYTE(a->width) && ISSIGNED(a->width)) {
+		if (a->op == NUMBER)
+			a->width = w;	/* the load rule masks and signs it */
+		else
+			a = mkunary(SEXT, w, a);
+	}
 
 	hl = mkcode(w, R_HL);
 	hl->op = INHL;
@@ -1015,11 +1161,11 @@ landarg(Expr *a)
 
 /*
  * Land a call's first argument in A, for a prototype whose first
- * parameter is an 8-bit scalar.  The argument has already been
- * narrowed to that type by pass1, so it is a byte; naming A as the
- * destination reuses the byte assignment rules, and the callee's
- * fenterb entry puts the value back in the slot above the return
- * address.  No marshalling into HL and no widening to a word.
+ * parameter is an 8-bit scalar.  c0 has already narrowed the argument
+ * to that type, so it is a byte; naming A as the place reuses the byte
+ * assignment rules, and the callee's entry stub puts the value back in
+ * the slot above the return address.  No marshalling into HL and no
+ * widening to a word: that is the whole saving.
  */
 char
 landarga(Expr *a)
@@ -1029,16 +1175,6 @@ landarga(Expr *a)
 
 	if (!a)
 		return 0;
-	/*
-	 * A constant zero is one byte as "xor a" and two as "ld a,0".
-	 * The call that follows kills the flags, so the shorter form is
-	 * safe here without asking peep.
-	 */
-	if (a->op == NUMBER && a->u.val == 0 && ISBYTE(a->width)) {
-		out("\txor a\n");
-		freeexpr(a);
-		return 'b';
-	}
 	w = ISBYTE(a->width) ? a->width : 'b';
 
 	ar = mkcode(w, R_A);
@@ -1081,7 +1217,7 @@ pusharg(Expr *a)
  * back as a register node, or as a CODE that has not been converted
  * yet; either way the high word is in HL.
  */
-int
+unsigned char
 islongreg(Expr *e)
 {
 	if (!e)
@@ -1121,7 +1257,7 @@ longincomplete(Expr *e)
 #endif
 }
 
-int
+unsigned char
 islongop(Expr *e)
 {
 	if (!e || !e->left || !e->right)
@@ -1162,17 +1298,6 @@ loadlongd(long v)
 	    (int)(v & 0xffff), (int)((v >> 16) & 0xffff));
 }
 
-/*
- * Move the value in HL':HL to DE':DE, freeing the first accumulator
- * for the other operand.  Four bytes, and the exx pair is what makes
- * it possible at all - ex de,hl reaches only the half of each pair
- * that is currently selected.
- */
-void
-longtode(void)
-{
-	out("\tex de,hl\n\texx\n\tex de,hl\n\texx\n");
-}
 
 /*
  * Park a long on the stack, low word first so it sits the way a long
@@ -1359,9 +1484,9 @@ Expr *
 dolongbin(Expr *e)
 {
 	unsigned char op = e->op;
-	int iscmp = (longflag(op, 1) != 0);
+	unsigned char iscmp = (longflag(op, 1) != 0);
 	Expr *opnd = iscmp ? e->left : e;
-	int swap = (op == GT || op == LE);
+	unsigned char swap = (op == GT || op == LE);
 	int sign;
 	char *fn;
 	Expr *l, *r, *n;
@@ -1548,7 +1673,18 @@ docall(Expr *e)
 	Expr *first = 0;
 	int nbytes = 0;
 	int i;
-	int direct;
+	unsigned char direct;
+
+
+	/*
+	 * The A-argument bit is read from the node each time it is
+	 * wanted, not cached in a local.  A local assigned before the
+	 * argument loop and used after it is a live range across a
+	 * dozen calls, and c0's frame-slot reuse gave it the same slot
+	 * as a later local - so the cached value came back as that
+	 * local's value.  The node does not move and its nored byte
+	 * does not change here, so the test is just as cheap.
+	 */
 
 	/*
 	 * A name resolves to a SYMREF and emits nothing, so it can be
@@ -1621,13 +1757,13 @@ docall(Expr *e)
 			char *cc;
 
 			/*
-			 * Mark the call with the convention it uses, so
-			 * the linker can compare it with the callee's
+			 * Mark the call with the convention it uses, so the
+			 * linker can compare it with the callee's
 			 * definition.  The parity and sign conditions are
 			 * reserved for this; the carry and zero conditions
 			 * stay available to the peephole.  ld turns a
-			 * marker into call nn once the two agree, and
-			 * fails the link if they do not.
+			 * marker into call nn once the two agree, and fails
+			 * the link if they do not.
 			 */
 			if ((e->nored & NR_AARG) && ISBYTE(e->width))
 				cc = "po";	/* 0xE4: A arg, A return */
@@ -1638,9 +1774,11 @@ docall(Expr *e)
 			else
 				cc = 0;
 			if (cc)
-				outf("\tcall %s,%s", cc, fn->u.symref.name);
+				outf("\tcall %s,%s", cc,
+				    symname(namekind(fn), fn->u.symref.name));
 			else
-				outf("\tcall %s", fn->u.symref.name);
+				outf("\tcall %s",
+				    symname(namekind(fn), fn->u.symref.name));
 		}
 		if (e->nored & NR_AARG)
 			out("\t;@argA");
@@ -1727,7 +1865,7 @@ symtohl(Expr *s)
 	char w = s->width;
 
 	out("\tld hl,");
-	out(s->u.symref.name);
+	out(symname(namekind(s), s->u.symref.name));
 	if (s->u.symref.off) {
 		if (s->u.symref.off > 0)
 			outc('+');
@@ -1821,6 +1959,8 @@ spiltstore(Expr *e, Expr *oldleft)
 {
 	Expr *a;
 
+	if (ISBYTE(e->width) && e->right)
+		e->right->nored |= NR_BYTEWANT;
 	e->right = valtohl(rewrite1(e->right));
 	if (ISLONGINT(e->width)) {
 		out("\tcall qst\n");
@@ -1860,6 +2000,61 @@ spiltstore(Expr *e, Expr *oldleft)
 	return 0;
 }
 
+/*
+ * Is this a byte store through a post-stepped register pointer -
+ * "*p++ = <byte>" with p homed in BC or DE?
+ *
+ * Accepted:
+ *   - an ASSIGN whose result is a byte;
+ *   - the target a post-increment or post-decrement;
+ *   - the stepped operand a REGVAR in BC or DE (both callee-saved, so
+ *     reducing the value cannot clobber the pointer);
+ *   - and a right operand that is not long.
+ */
+/*
+ * A byte masked with a constant and wanted as a condition: (b & n),
+ * (b | n) or (b ^ n) in flag context.  The integer promotions make it
+ * int arithmetic, so the byte is widened, masked sixteen bits wide and
+ * tested with ld a,l / or h - where "and n" already sets Z on the
+ * answer.  Only the flags are wanted, and the bits the mask keeps all
+ * live in the low byte.
+ *
+ * Accepted:
+ *   - AND, OR or XOR, wanted in the flags;
+ *   - the left a WIDEN or SEXT of a byte;
+ *   - the right a constant that fits in a byte.
+ */
+static int
+flagbitop(Expr *e)
+{
+	if (e->op != AND && e->op != OR && e->op != XOR)
+		return 0;		/* not a bit operator */
+	if (e->dest != DEST_FLAGS)
+		return 0;		/* the value is wanted, not the flags */
+	if (!e->left || (e->left->op != WIDEN && e->left->op != SEXT))
+		return 0;		/* not a widened byte */
+	if (!e->left->left || !ISBYTE(e->left->left->width))
+		return 0;		/* not a byte under it */
+	if (!e->right || e->right->op != NUMBER)
+		return 0;		/* the other side is not a constant */
+	return (e->right->u.val & 0xffL) == e->right->u.val;
+}
+
+static int
+bystepassign(Expr *e)
+{
+	if (e->op != ASSIGN || !e->left || !ISBYTE(e->width))
+		return 0;		/* not a byte assignment */
+	if (e->left->op != POSTINC && e->left->op != POSTDEC)
+		return 0;		/* the target is not a step */
+	if (!e->left->left || e->left->left->op != REGVAR)
+		return 0;		/* the operand is not a register variable */
+	if (e->left->left->u.var.reg != R_BC &&
+	    e->left->left->u.var.reg != R_DE)
+		return 0;		/* not in a callee-saved pair */
+	return e->right && !ISLONG(e->right->width);
+}
+
 Expr *
 rewrite1(Expr *e)
 {
@@ -1891,6 +2086,18 @@ rewrite1(Expr *e)
 		e->left = e->right = 0;
 		freeexpr(e);
 		return rewrite1(val);
+	}
+
+	/* Bitfields go through the libc workers bfext and bfins. */
+	if (e->op == BFEXTRACT) {
+		n = dobfext(e);
+		if (n)
+			return n;
+	}
+	if (e->op == BFASSIGN) {
+		n = dobfins(e);
+		if (n)
+			return n;
 	}
 
 	/* CALL: args have to be pushed one at a time, not rewritten as a
@@ -2141,7 +2348,7 @@ rewrite1(Expr *e)
 	if (e->op == LAND || e->op == LOR) {
 		int out_lbl = labelcnt++;
 		int end_lbl = labelcnt++;
-		int isand = (e->op == LAND);
+		unsigned char isand = (e->op == LAND);
 		char *cc;
 
 		e->left->dest = DEST_FLAGS;
@@ -2202,6 +2409,17 @@ rewrite1(Expr *e)
 		unsigned char dest = e->dest;
 		unsigned char tgt = e->tgt ? e->tgt : R_HL;
 		char *cc;
+		unsigned char abyte;
+		char w;
+
+		/*
+		 * A byte store wants only the low byte of this value.  Land
+		 * both arms in A at byte width instead of word-in-HL, unless
+		 * the result is routed to DE - a byte store whose own value
+		 * is consumed as a word - where the word path is correct.
+		 */
+		abyte = (e->nored & NR_BYTEWANT) && tgt == R_HL;
+		w = abyte ? (ISSIGNED(e->width) ? T_BYTE : T_UBYTE) : e->width;
 
 		/* the condition, and the branch that skips the then arm.
 		 * falsecc may emit the zero test it needs, so it has to run
@@ -2211,19 +2429,86 @@ rewrite1(Expr *e)
 		cc = falsecc(e->left);
 		outf("\tjp %s,_T%d\n", cc, lbl);
 
-		branchval(tb->left);
+		branchval(tb->left, w, abyte);
 		outf("\tjp _E%d\n_T%d:\n", lbl, lbl);
-		branchval(tb->right);
+		branchval(tb->right, w, abyte);
 		outf("_E%d:\n", lbl);
 
 		e->left = 0;
 		tb->left = 0;
 		tb->right = 0;
-		n = mkcode(e->width, R_HL);
-		n->op = INHL;
+		n = mkcode(w, abyte ? R_A : R_HL);
+		n->op = abyte ? INA : INHL;
 		n->dest = dest;
 		freeexpr(e);
 		return movetotgt(n, tgt);
+	}
+
+	/*
+	 * (UINT8)(int >> 8k) is byte k of the integer, and (UINT8)int is
+	 * its low byte: the shift - a qshr loop for a long, ld l,h/ld h,0
+	 * for a word - is wasted work when only the one byte is wanted,
+	 * which can be loaded straight out of the integer's cell.  The
+	 * masked form (UINT8)((int >> 8k) & M) is the same plus an and.
+	 * Only a frame slot is named; everything else falls through to
+	 * the ordinary shift-and-narrow.
+	 */
+	if (e->op == NARROW && ISBYTE(e->width) && e->left) {
+		Expr *sh = e->left;
+		long mask = -1;
+
+		if (sh->op == AND && sh->left && sh->right &&
+		    sh->right->op == NUMBER) {
+			mask = sh->right->u.val;
+			sh = sh->left;
+		}
+		if ((sh->op == RSHIFT && sh->left && sh->right &&
+		     sh->right->op == NUMBER) || sh->op == DEREF) {
+			Expr *cell;
+			unsigned char k;
+			unsigned char reg;
+			int off, boff;
+
+			if (sh->op == RSHIFT) {
+				long cnt = sh->right->u.val;
+
+				k = (cnt < 0 || (cnt & 7) || cnt > 24) ?
+				    -1 : (int)(cnt >> 3);
+				cell = sh->left;
+			} else {
+				k = 0;		/* the integer's own low byte */
+				cell = sh;
+			}
+			if (ISWORD(sh->width) && k > 1)
+				k = -1;
+			/* a load through a frame cell names the cell itself */
+			if (cell && cell->op == DEREF && cell->left &&
+			    (cell->left->op == LOCALVAR ||
+			     cell->left->op == INDEX))
+				cell = cell->left;
+			boff = ISWORD(sh->width) ? k : ((k + 2) & 3);
+			if (k >= 0 && cell &&
+			    (cell->op == LOCALVAR || cell->op == INDEX)) {
+				reg = cell->u.var.reg ? cell->u.var.reg : R_IY;
+				off = cell->u.var.off + boff;
+				if ((reg == R_IY || reg == R_IX) &&
+				    off >= -126 && off <= 124) {
+					if (off >= 0)
+						outf("\tld a,(%s+%d)\n",
+						    reg == R_IY ? "iy" : "ix", off);
+					else
+						outf("\tld a,(%s-%d)\n",
+						    reg == R_IY ? "iy" : "ix", -off);
+					if (mask >= 0)
+						outf("\tand %d\n", (int)(mask & 0xff));
+					n = mkcode(e->width, R_A);
+					n->op = INA;
+					n->dest = e->dest;
+					freeexpr(e);
+					return n;
+				}
+			}
+		}
 	}
 
 	/*
@@ -2233,7 +2518,7 @@ rewrite1(Expr *e)
 	 */
 	if ((e->width == 'l' || e->width == 'L') && e->left && e->right) {
 		char *helper = 0;
-		int iscompare = 0;
+		unsigned char iscompare = 0;
 		Expr *tmp;
 
 		/* GT and LE need operand swap: a>b becomes b<a, a<=b becomes b>=a */
@@ -2314,7 +2599,19 @@ rewrite1(Expr *e)
 	 * constant right operand, which needs no register and which
 	 * nothing would materialise if it were pushed and popped around.
 	 */
-	if (e->regs >= 3 && e->left && e->right && e->op != ASSIGN &&
+	/*
+	 * A bitfield extract on the right is a call to bfext, and bfext's
+	 * value comes back in HL: it has to be worked out after the left
+	 * is out of the way, whatever the register estimate says.  The
+	 * estimate scored it like a load (one), so two of them made two
+	 * and this path was not taken; the left stayed in HL while the
+	 * right's bfext overwrote it, the operator was handed a value
+	 * against itself, and no rule builds (HL) op (HL) - "p->a +
+	 * p->b" and "x + p->b" did not compile at all.  Park the left,
+	 * as the call it is.
+	 */
+	if ((e->regs >= 3 || (e->right && e->right->op == BFEXTRACT)) &&
+	    e->left && e->right && e->op != ASSIGN &&
 	    e->right->op != NUMBER) {
 		/* Evaluate left subtree (result in HL) */
 		e->left = rewrite1(e->left);
@@ -2337,6 +2634,30 @@ rewrite1(Expr *e)
 		 */
 		e->left = valtohl(e->left);
 		/*
+		 * A constant left operand is the one shape valtohl cannot
+		 * touch: a NUMBER never reduces, so it is still a NUMBER here
+		 * and the push below spills whatever HL happens to hold
+		 * instead of the constant.  Load it explicitly, at its own
+		 * width, so the byte and word paths below meet the register
+		 * they expect.
+		 */
+		if (e->left->op == NUMBER) {
+			char w = e->left->width;
+			long v = e->left->u.val;
+
+			if (ISBYTE(w)) {
+				outf("\tld a,%d\n", (int)v);
+				freeexpr(e->left);
+				e->left = mkcode(w, R_A);
+				e->left->op = INA;
+			} else {
+				outf("\tld hl,%d\n", (int)v);
+				freeexpr(e->left);
+				e->left = mkcode(w, R_HL);
+				e->left->op = INHL;
+			}
+		}
+		/*
 		 * Unless it is a byte, which lands in A whatever target it
 		 * was given.  Pushing HL then would spill the address the
 		 * value was read through, and the operator would be applied
@@ -2345,10 +2666,44 @@ rewrite1(Expr *e)
 		if (e->left->op == INA) {
 			bytepair(e);
 		} else {
+		/*
+		 * Nothing was loaded into HL when the left operand did not
+		 * reduce, so there is nothing to spill: the push would park
+		 * whatever the last statement left there, and the operator
+		 * would run on two registers that were never set.  The
+		 * right operand is still rewritten - its side effects are
+		 * not optional - and then the expression is marked
+		 * incomplete.  This is the silent half of a missing rule:
+		 * "a & ~(0xf << n)" with n in BC emitted a store of the
+		 * address's low byte and said nothing.
+		 */
+		if (!reduced(e->left)) {
+			longincomplete(e->left);
+			e->right = rewrite1(e->right);
+			freeexpr(e->left);
+			freeexpr(e->right);
+			e->left = e->right = 0;
+			return donehl(e, INHL);
+		}
 		/* Spill left result to stack */
 		out("\tpush hl\n");
 		/* Evaluate right subtree (result in HL) */
 		e->right = valtohl(rewrite1(e->right));
+		/*
+		 * The same test on the right, after the pop below would
+		 * have claimed DE held it.  A register node built over a
+		 * subtree that emitted nothing is how "no rule" became
+		 * "wrong number": the parent matched a (H,E) form and
+		 * read the address that was popped there.
+		 */
+		if (!reduced(e->right) && e->right->op != INA) {
+			longincomplete(e->right);
+			out("\tpop de\n");
+			freeexpr(e->left);
+			freeexpr(e->right);
+			e->left = e->right = 0;
+			return donehl(e, INHL);
+		}
 		/*
 		 * A byte right operand lands in A and valtohl leaves it
 		 * there on purpose - the assignment path wants exactly
@@ -2398,6 +2753,41 @@ spilled:	;
 	} else {
 		/* Rewrite children first (depth-first) */
 		/* Skip children marked nored (preserve for parent rules) */
+		if (bystepassign(e)) {
+			/*
+			 * *p++ = <byte> with p homed in BC or DE.  The step rules
+			 * stage the old pointer into HL and step it there; a byte
+			 * store through the register needs neither - one STAX and
+			 * the step stays on the pair.  BC and DE are callee-saved,
+			 * so reducing the value cannot clobber the pointer.
+			 */
+			Expr *n;
+			unsigned char isbc = e->left->left->u.var.reg == R_BC;
+			unsigned char inc = e->left->op == POSTINC;
+
+			if (e->right->op == NUMBER) {
+				long val = e->right->u.val & 0xff;
+
+				if (val == 0)
+					out("\txor a\n");
+				else
+					outf("\tld a,%d\n", (int)val);
+			} else {
+				e->right->nored |= NR_BYTEWANT;
+				e->right = rewrite1(e->right);
+
+				if (e->right->op != INA)
+					out("\tld a,l\n");	/* a word, narrowed */
+			}
+			outf("\tld (%s),a\n", isbc ? "bc" : "de");
+			out(isbc ? (inc ? "\tinc bc\n" : "\tdec bc\n") :
+			          (inc ? "\tinc de\n" : "\tdec de\n"));
+			n = mkcode(e->width, R_A);
+			n->op = INA;
+			n->dest = e->dest;
+			freeexpr(e);
+			return n;
+		}
 		if (e->op == ASSIGN && e->left && e->right &&
 		    !islocdesc(e->left) && !isdestreg(e->left) &&
 		    e->left->op != DEREF &&
@@ -2513,12 +2903,7 @@ spilled:	;
 					return w;
 			}
 			goto children_end;
-		} else if ((e->op == AND || e->op == OR || e->op == XOR) &&
-			   e->dest == DEST_FLAGS && e->left &&
-			   (e->left->op == WIDEN || e->left->op == SEXT) &&
-			   e->left->left && ISBYTE(e->left->left->width) &&
-			   e->right->op == NUMBER &&
-			   (e->right->u.val & 0xffL) == e->right->u.val) {
+		} else if (flagbitop(e)) {
 			/*
 			 * A byte masked with a constant and asked for as a
 			 * condition.  The integer promotions make it int
@@ -2765,8 +3150,11 @@ spilled:	;
 			    e->op != ASSIGN && e->right->regs > 0 &&
 			    e->right->op != NUMBER && ISBYTE(e->right->width))
 				bytepair(e);
-			else
+			else {
+				if (e->op == ASSIGN && ISBYTE(e->width) && e->right)
+					e->right->nored |= NR_BYTEWANT;
 				e->right = rewrite1(e->right);
+			}
 		}
 	children_end: ;
 		/*
@@ -3024,7 +3412,7 @@ void
 condgo(Expr *e, char *lbl, int wf)
 {
 	Expr *l, *r;
-	int op;
+	unsigned char op;
 	char sc[12];
 
 	op = e->op;

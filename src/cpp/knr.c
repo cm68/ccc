@@ -11,10 +11,11 @@
  * walker.  norm.c calls knr() and knrinit(); everything the header
  * buffering needs lives here.
  */
-#include <stdlib.h>
-#include <string.h>
+#include "sys.h"
 #include "cpp.h"
 #include "lexeme.h"
+#include "flt.h"
+#include "flt.h"
 
 /*
  * K&R function normalization (from filtknr) - file scope only.
@@ -308,8 +309,18 @@ kflush(struct token *t)
  * Everything through the end of the construct is consumed; on return
  * the next pull starts fresh.
  */
+static void knr2(struct token *t);
+
 void
 knr(struct token *t)
+{
+	flt_decl_guard = 1;
+	knr2(t);
+	flt_decl_guard = 0;
+}
+
+static void
+knr2(struct token *t)
 {
 	struct token cur;
 	int st;
@@ -700,8 +711,8 @@ knr(struct token *t)
 void
 knrinit(void)
 {
-	tarr_setup(&rtype_a, 16);
-	tarr_setup(&ptype_a, 16);
+	tarr_setup(&rtype_a, 8);
+	tarr_setup(&ptype_a, 8);
 	tarr_setup(&tail_a, 8);
 	tarr_setup(&ptail_a, 8);
 	kp_cnt = 0;

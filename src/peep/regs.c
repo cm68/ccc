@@ -32,6 +32,15 @@ static char *regname[] = {
 	0
 };
 
+/* strlen of each, alongside: regat used to call strlen on every name
+ * for every register it looked at, in the peephole's inner loop. */
+static unsigned char reglen[] = {
+	3, 3, 3, 3,
+	2, 2, 2, 2, 2, 2, 2,
+	1, 1, 1, 1, 1, 1, 1,
+	0
+};
+
 static int regmask[] = {
 	R_IX, R_IX, R_IY, R_IY,
 	R_A | R_F, R_BC, R_DE, R_HL, R_IX, R_IY, 0,
@@ -56,7 +65,7 @@ regat(char *p)
 	int i, n;
 
 	for (i = 0; regname[i]; i++) {
-		n = strlen(regname[i]);
+		n = reglen[i];
 		if (strncmp(p, regname[i], n) == 0 && !isalnum_(p[n]))
 			return regmask[i];
 	}
@@ -186,6 +195,38 @@ isbranch(char *insn)
 }
 
 /*
+ * A branch whose target is spelled as an offset from its own address -
+ * "jr $+3", "jp m,$+7", "djnz $-2" - returns that offset (negative for a
+ * backward loop) through *off and 1, or 0 if the instruction is not such
+ * a branch.  A $+N target is a second entry into the straight-line run:
+ * control reaches it by the jump as well as by falling through, so the
+ * value state has to reset there.  A target spelled as a name is not this
+ * case - the label it lands on already ends the run in peep.c.
+ */
+int
+branchoffset(char *insn, int *off)
+{
+	char m[8];
+	char *op, *t;
+
+	mnemof(insn, m, sizeof(m));
+	if (strcmp(m, "jr") != 0 && strcmp(m, "jp") != 0 &&
+	    strcmp(m, "djnz") != 0)
+		return 0;
+	op = operof(insn);
+	t = strchr(op, ',');
+	if (t)
+		t++;
+	else
+		t = op;
+	while (*t == ' ')
+		t++;
+	if (*t != '$')
+		return 0;
+	return vnumber(t + 1, off);
+}
+
+/*
  * What insn reads.  When in doubt, everything: an unrecognised
  * instruction must not let a rule conclude that a register is dead.
  */
@@ -209,8 +250,20 @@ reads(char *insn)
 		return allregs(op);
 	if (strcmp(m, "pop") == 0)
 		return 0;
-	if (strcmp(m, "call") == 0)
+	if (strcmp(m, "call") == 0) {
+		/*
+		 * c1 prefixes a direct call with its reserved calling
+		 * convention marker: "call po,name", "call pe,name" or
+		 * "call p,name".  The first argument rides in A, which
+		 * isdead() accounts for by name, and the rest are on the
+		 * stack: the call reads no register.
+		 */
+		if (op[0] == 'p' &&
+		    (op[1] == ',' ||
+		     ((op[1] == 'o' || op[1] == 'e') && op[2] == ',')))
+			return 0;
 		return iscfn(op) ? 0 : R_CALL;
+	}
 	if (strcmp(m, "ret") == 0)
 		return R_HL | R_F;		/* the return value, and the condition */
 	if (strcmp(m, "ex") == 0)
@@ -326,6 +379,69 @@ writes(char *insn)
 }
 
 /*
+ * The window index of the label named by p - the operand of a jump - or
+ * -1.  Matches the whole name, so a jump to _foo does not land on _foob.
+ */
+static int
+findlabel(char *p)
+{
+	int i, n;
+
+	while (*p == ' ')
+		p++;
+	n = strlen(p);
+	for (i = 0; i < nwin; i++) {
+		if (win[i].kind != L_LABEL)
+			continue;
+		if (strncmp(win[i].key, p, n) == 0 && win[i].key[n] == ':')
+			return i;
+	}
+	return -1;
+}
+
+/*
+ * c1's statement-boundary contract, in the text: a trailing
+ * ";@dead a,f" on an unconditional jump says nothing in A or the flags
+ * is wanted past it (c1/parseast.c, deadnote).  The comment never
+ * reaches the key, because normalise stops at the semicolon, and the
+ * assembler strips it; only this scan reads it.  It is what lets a run
+ * of ld (ix+d),0 become xor a / ld (ix+d),a without following the jump
+ * to a target the window cannot see.  A function containing inline
+ * asm carries no such mark.
+ */
+static int
+deadmarked(int i)
+{
+	char *p;
+
+	if (!win[i].text)
+		return 0;
+	for (p = win[i].text; *p; p++)
+		if (*p == ';' && strncmp(p, ";@dead", 6) == 0)
+			return 1;
+	return 0;
+}
+
+/*
+ * A call whose first argument the prototype passes in A reads A.  c1
+ * marks those call lines with ";@argA".  Without the mark the model
+ * says a call reads no registers - the stack convention - and a rule
+ * could move a clobber across the call and feed it the wrong argument.
+ */
+static int
+argamarked(int i)
+{
+	char *p;
+
+	if (!win[i].text)
+		return 0;
+	for (p = win[i].text; *p; p++)
+		if (*p == ';' && strncmp(p, ";@argA", 6) == 0)
+			return 1;
+	return 0;
+}
+
+/*
  * Is every bit of reg overwritten before any of it is read?
  *
  * Partial writes are why this accumulates rather than testing one
@@ -333,6 +449,13 @@ writes(char *insn)
  * the high half is not, and a later "ld h,0" is what finishes the job.
  * Reading a part that has not yet been overwritten is what proves the
  * value is still wanted.
+ *
+ * A forward conditional jump is not the wall it is for the straight
+ * scan: if both its fall-through and its target overwrite reg before
+ * reading it, the value is dead on both paths and the scan may carry on
+ * down the fall-through.  Only a forward target is followed - a backward
+ * one is a loop top this window cannot see into, and following it would
+ * be the mistake that made target_forward unsound.
  */
 int
 isdead(int reg, int from)
@@ -340,10 +463,22 @@ isdead(int reg, int from)
 	int i, got = 0;
 
 	for (i = from; i < nwin; i++) {
-		if (win[i].kind == L_LABEL)
+		if (win[i].kind == L_LABEL) {
+			/*
+			 * c1 marks the statement labels where A and the
+			 * flags are dead on every edge into them, so a
+			 * marked label is a dead end for a request inside
+			 * that set.  An unmarked label is still a join
+			 * this window cannot see into.
+			 */
+			if ((reg & ~(R_A | R_F)) == 0 && deadmarked(i))
+				return 1;
 			return 0;			/* a jump target: no idea what reaches it */
+		}
 		if (win[i].kind != L_INSN)
 			continue;
+		if ((reg & R_A) && argamarked(i))
+			return 0;	/* the call consumes the A argument */
 		/*
 		 * Spelled without the complement: pass2 has no rule yet
 		 * for ~ inside a condition, and what it does with a shape
@@ -352,13 +487,32 @@ isdead(int reg, int from)
 		 * says the same thing with an OR: adding the read bits to
 		 * got changes it exactly when such a bit exists.
 		 */
+		/*
+		 * c1's assertion is stronger than the conservative read
+		 * below: reads() says a jump wants the flags, which is
+		 * true of the conditional sibling and not of a marked
+		 * statement-boundary jump.  Trust the assertion for the
+		 * registers it names; anything else still has to prove
+		 * itself the ordinary way.
+		 */
+		if ((reg & ~(R_A | R_F)) == 0 && deadmarked(i))
+			return 1;
 		if (((reads(win[i].key) & reg) | got) != got)
 			return 0;
 		got |= writes(win[i].key);
 		if ((got & reg) == reg)
 			return 1;
-		if (isbranch(win[i].key))
+		if (isbranch(win[i].key)) {
+			char *comma = strchr(win[i].key + 3, ',');
+
+			if (comma) {
+				int t = findlabel(comma + 1);
+
+				if (t >= 0 && t > i && isdead(reg, t + 1))
+					continue;	/* dead on both paths */
+			}
 			return 0;
+		}
 	}
 	return 0;					/* fell off the window: assume wanted */
 }

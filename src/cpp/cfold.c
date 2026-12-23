@@ -7,11 +7,18 @@
 #include "cpp.h"
 #include "lexeme.h"
 
-#define CFSV_MAX 21	/* SZQ_MAX >= CFSV_MAX + 1: a bail replays all.
-			 * 21 holds the three-field pack expression the
+#define CFSV_MAX 40	/* SZQ_MAX >= CFSV_MAX + 1: a bail replays all.
+			 * 21 held the three-field pack expression the
 			 * rules table is made of - nineteen tokens - with
-			 * a little to grow; 16 silently unfolded all 455
-			 * of them and handed c0 back 2728 folds */
+			 * a little to grow, and 16 before that silently
+			 * unfolded all 455 of them.  The awk port's objmk
+			 * is 37 tokens, longer than any expression the old
+			 * limits were sized for; at 21 its left terms were
+			 * replayed unfolded and only the rightmost folded,
+			 * so a long global built by objmk came out two
+			 * bytes of zero.  The folder saves consumed tokens
+			 * in szq itself: pull only starts a fold once the
+			 * queue has drained, so the slots are free. */
 
 /* norm.c: the walker's replay queue, drained at the chokepoint */
 extern struct token szq[];
@@ -42,6 +49,7 @@ struct vreg {
 	char *name;			/* interned */
 	unsigned short total, elem, deref;
 	unsigned char depth;
+	unsigned char flt;
 	struct vreg *next;
 };
 static struct vreg *vregs, *vfree;
@@ -86,6 +94,7 @@ vadd(char *name, unsigned short total, unsigned short elem,
 	v->elem = elem;
 	v->deref = deref;
 	v->depth = scopedep;
+	v->flt = 0;
 	v->next = vregs;
 	vregs = v;
 }
@@ -99,6 +108,38 @@ vfind(char *name)
 		if (v->name == name)
 			return v;
 	return 0;
+}
+
+static struct vreg *
+vfindd(char *name, unsigned char depth)
+{
+	struct vreg *v;
+
+	for (v = vregs; v; v = v->next)
+		if (v->name == name && v->depth == depth)
+			return v;
+	return 0;
+}
+
+void
+vflt(char *name)
+{
+	struct vreg *v = vfindd(name, scopedep);
+
+	if (!v) {
+		vadd(name, 4, 0, 0);
+		v = vregs;
+	}
+	if (v)
+		v->flt = 1;
+}
+
+int
+vfltfind(char *name)
+{
+	struct vreg *v = vfind(name);
+
+	return v && v->flt;
 }
 
 void
@@ -158,13 +199,14 @@ extern long capply(unsigned char op, long a, long b);
 extern long cunary(unsigned char op, long a);
 extern int cfprio(unsigned char t);
 
-static struct token cfsv[CFSV_MAX];
 static unsigned char cfn;
 static struct token cfcur;
 static unsigned char cfbad;
-static unsigned char cflong;
+static unsigned char cflong;	/* the folded value is long */
 static unsigned char cfops;
 static unsigned char cfbin;	/* a real binary op folded */
+static unsigned char cfuns;	/* the folded type is unsigned */
+static unsigned char cflit;	/* the value came straight from a literal */
 
 static unsigned char cfdir;	/* directive mode: tokens from cur */
 
@@ -180,7 +222,7 @@ cfstep(void)
 		cfbad = 1;
 		return 1;
 	}
-	tokcpy(&cfsv[(int)cfn], &cfcur);
+	tokcpy(&szq[(int)cfn], &cfcur);
 	cfn++;
 	pull(&cfcur);
 	return 0;
@@ -193,7 +235,7 @@ static long
 cfpm(void)
 {
 	long v;
-	unsigned char op;
+	unsigned char op, tuns, tw;
 
 	switch (cfcur.type) {
 	case NUMBER:
@@ -203,14 +245,73 @@ cfpm(void)
 		/* a literal past sixteen bits is long by magnitude,
 		 * exactly as pass1 types it.  (Spelled without a UL
 		 * suffix: this compiler's lexer knows only 'l'.) */
-		if (cfcur.type == LNUMBER || (v >> 16) != 0)
-			cflong = 1;
+		cflong = cfcur.type == LNUMBER || (v >> 16) != 0;
+		/* A bare literal gets the smallest type that holds it:
+		 * 0..255 is unsigned char and promotes to signed int,
+		 * but 256..65535 is unsigned short and promotes to
+		 * unsigned int, where division, shift and the relations
+		 * differ from signed long.  INUMBER and LNUMBER are
+		 * already int and long. */
+		cfuns = cfcur.type == NUMBER && v > 255;
+		cflit = 1;
 		if (cfstep())
 			return 0;
 		return v;
 	case LPAR:
 		if (cfstep())
 			return 0;
+		/*
+		 * A type cast, "(type)expr".  The folder's own arithmetic is
+		 * long-wide - capply works in long - so a widening cast only
+		 * has to set cflong, and a narrowing one truncates the value
+		 * here.  Before this, "(long)1 << 24" bailed out at the
+		 * keyword, c0's "never fold longs" left it a tree, and a
+		 * static initialiser wrote two bytes of zero where a four-byte
+		 * long belonged.
+		 *
+		 * Only the integer keywords are folded.  A pointer or struct
+		 * cast names a place, not a number: "(char *)" meets the '*'
+		 * where the ')' belongs and bails, leaving pass1 to handle it
+		 * exactly as before.
+		 */
+		if (szkw(cfcur.type)) {
+			unsigned short size = 0;
+			unsigned char uns = 0;
+
+			while (szkw(cfcur.type)) {
+				if (cfcur.type == UNSIGNED)
+					uns = 1;
+				size = kwsz(cfcur.type, size);
+				if (cfstep())
+					return 0;
+			}
+			if (cfcur.type != RPAR) {
+				cfbad = 1;
+				return 0;
+			}
+			cfstep();
+			cfops++;
+			v = cfpm();
+			if (cfbad)
+				return 0;
+			/* the cast's width is the answer's, whatever came in */
+			cflong = size > 2;
+			if (size == 2)
+				cfbin = 1;
+			/* unsigned char promotes to signed int */
+			cfuns = uns && size > 1;
+			cflit = 0;
+			if (size == 1) {
+				v &= 0xff;
+				if (!uns && (v & 0x80))
+					v |= ~0xffL;
+			} else if (size == 2) {
+				v &= 0xffff;
+				if (!uns && (v & 0x8000))
+					v |= ~0xffffL;
+			}
+			return v;
+		}
 		v = cfxp(13);
 		if (cfbad)
 			return 0;
@@ -229,7 +330,34 @@ cfpm(void)
 		if (cfstep())
 			return 0;
 		cfops++;
-		return cunary(op, cfpm());
+		v = cfpm();
+		tuns = cfuns;
+		tw = cflong;
+		/*
+		 * Minus and complement of an unsigned value replay: the
+		 * token cannot carry the type.  A minus on a bare literal
+		 * is the exception, and the compiler's own "-32768" is
+		 * why: the literal is unsigned by its smallest type, but
+		 * the source wrote a negative constant and every later
+		 * comparison reads it that way.  Bang yields int, and a
+		 * unary plus keeps the operand's type.
+		 */
+		if (tuns && (op == MINUS || op == TWIDDLE) &&
+		    !(op == MINUS && cflit)) {
+			cfbad = 1;
+			return 0;
+		}
+		v = cunary(op, v);
+		if (op == BANG) {
+			cflong = 0;
+			cfbin = 1;
+			cfuns = 0;
+		} else {
+			cfuns = (op == MINUS) ? 0 : tuns;
+			cflong = tw;
+		}
+		cflit = 0;
+		return v;
 	case SYM:
 	case SIZEOF_KW:
 		/* in a directive an undefined name is zero, which is
@@ -276,7 +404,12 @@ cfsizeof(void)
 		if (cfstep())
 			return 0;
 	}
-	if (szkw(cfcur.type)) {
+	if (cfcur.type == FLOAT || cfcur.type == DOUBLE) {
+		kind = 1;
+		base = 4;		/* the long representation */
+		if (cfstep())
+			return 0;
+	} else if (szkw(cfcur.type)) {
 		kind = 1;
 		while (szkw(cfcur.type)) {
 			base = kwsz(cfcur.type, base);
@@ -384,6 +517,9 @@ cfsizeof(void)
 	}
 	cfops++;
 	cfbin = 1;	/* an operation: pass1 types its answer int */
+	cfuns = 0;
+	cflong = 0;
+	cflit = 0;
 	return (long)ans;
 }
 
@@ -392,7 +528,8 @@ cfxp(int limit)
 {
 	long v, m;
 	int p;
-	unsigned char op;
+	unsigned char op, luns, runs, tuns, funs;
+	unsigned char lw, rw, tw, fw;
 
 	v = cfpm();
 	for (;;) {
@@ -407,6 +544,8 @@ cfxp(int limit)
 			m = cfxp(13);
 			if (cfbad)
 				return 0;
+			tuns = cfuns;
+			tw = cflong;
 			if (cfcur.type != COLON) {
 				cfbad = 1;
 				return 0;
@@ -420,16 +559,69 @@ cfxp(int limit)
 				cfxp(12);	/* consume, keep m */
 			else
 				m = cfxp(12);
+			funs = cfuns;
+			fw = cflong;
 			v = m;
+			cfuns = tuns || funs;
+			cflong = tw || fw;
+			if (cfuns && !cflong)
+				v &= 0xffff;
+			cflit = 0;
 			cfops++;
 			continue;
 		}
 		op = cfcur.type;
 		if (cfstep())
 			return 0;
-		v = capply(op, v, cfxp(p - 1));
+		luns = cfuns;
+		lw = cflong;
+		m = cfxp(p - 1);
+		if (cfbad)
+			return 0;
+		runs = cfuns;
+		rw = cflong;
+		/*
+		 * The folder computes in signed long.  Division,
+		 * remainder, signed right shift and the relations can
+		 * all be changed by an unsigned operand, and the token
+		 * stream cannot carry that type forward.  Replay those
+		 * to pass1, which has the type tree.  Addition,
+		 * subtraction, bitwise and left shift keep the same bit
+		 * pattern and stay folded.
+		 */
+		if ((luns || runs) &&
+		    ((op >= DIV && op <= RSHIFT) ||
+		     (op >= EQ && op <= GT))) {
+			cfbad = 1;
+			return 0;
+		}
+		v = capply(op, v, m);
 		cfops++;
 		cfbin = 1;
+		/*
+		 * A relation or a logical operator yields int, however
+		 * long its operands were.  Leaving cflong set emitted
+		 * "1L+2L == 3L" as a long 1, which was wrong as a
+		 * printf argument and put a widened constant in front of
+		 * pass1.
+		 */
+		if (op == EQ || op == NEQ || op == LT || op == GT ||
+		    op == LE || op == GE || op == LAND || op == LOR) {
+			cflong = 0;
+			cfuns = 0;
+		} else {
+			/* a shift keeps the left operand's type */
+			if (op == LSHIFT) {
+				cfuns = luns;
+				cflong = lw;
+			} else {
+				cfuns = luns || runs;
+				cflong = lw || rw;
+			}
+			if (cfuns && !cflong)
+				v &= 0xffff;
+		}
+		cflit = 0;
 	}
 }
 
@@ -438,13 +630,15 @@ parseConst(token_t stop)
 {
 	long v;
 	struct token sv;
-	unsigned char svbad, svlong, svops, svbin;
+	unsigned char svbad, svlong, svops, svbin, svuns, svlit;
 
 	tokcpy(&sv, &cfcur);
 	svbad = cfbad;
 	svlong = cflong;
 	svops = cfops;
 	svbin = cfbin;
+	svuns = cfuns;
+	svlit = cflit;
 	cfdir = 1;
 	cfbad = 0;
 	tokcpy(&cfcur, &cur);
@@ -454,6 +648,8 @@ parseConst(token_t stop)
 	cflong = svlong;
 	cfops = svops;
 	cfbin = svbin;
+	cfuns = svuns;
+	cflit = svlit;
 	tokcpy(&cfcur, &sv);
 	while (cur.type != stop && cur.type != E_O_F)
 		gettoken();
@@ -464,13 +660,14 @@ void
 dofold(struct token *t)
 {
 	long v;
-	int i;
 
 	cfn = 0;
 	cfbad = 0;
 	cflong = 0;
 	cfops = 0;
 	cfbin = 0;
+	cfuns = 0;
+	cflit = 0;
 	incf = 1;
 	tokcpy(&cfcur, t);
 	v = cfxp(cflimit);
@@ -478,21 +675,23 @@ dofold(struct token *t)
 	if (cfbad || !cfops) {
 		/*
 		 * Nothing folded: hand back the first token and
-		 * replay the rest, the follower included.
+		 * replay the rest, the follower included.  The saved
+		 * tokens are already sitting in szq, so the queue only
+		 * has to expose them: szq[0] is t, szq[1..cfn-1] are
+		 * the tokens consumed after it.
 		 */
-		if (cfn > 0)
-			tokcpy(t, &cfsv[0]);
-		for (i = 1; i < (int)cfn; i++)
+		if (cfn > 0) {
+			szqr = 1;
+			szqw = cfn;
 			if (szqw < SZQ_MAX)
-				tokcpy(&szq[szqw++], &cfsv[i]);
-		if (szqw < SZQ_MAX)
-			tokcpy(&szq[szqw++], &cfcur);
+				tokcpy(&szq[szqw++], &cfcur);
+		}
 		return;
 	}
 	/*
 	 * A fold with a real binary operator is typed the way
-	 * pass1's fold types an operation: int, or long when a long
-	 * operand appeared.  A fold of only unary signs and parens
+	 * pass1's fold types an operation: int, or long when the
+	 * folded value is long.  A fold of only unary signs and parens
 	 * is still a literal, and a literal is typed by magnitude -
 	 * pass1 gives "-1" a byte, and must keep doing so.
 	 */

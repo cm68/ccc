@@ -13,13 +13,15 @@
  * in the tree that would not fit a 62K TPA.
  */
 #include "p1core.h"
+#include "lexeme.h"
+#include "error.h"
 #include "p1expr.h"
 #include "p1type.h"
-#include "p1name.h"
+#include "p1named.h"
 #include "p1stmt.h"
+#include "p1pblk.h"
 #include "p1lex.h"
 #include "p1swcnt.h"
-#include "p1pblk.h"
 #include "p1parse.h"
 
 /*
@@ -31,16 +33,6 @@
  * is the lifetime analysis.
  */
 
-/* the case the current switch is up to, shared by CASE and DEFAULT */
-struct swcase *
-nextCase(void)
-{
-    register struct swtab *sw;
-
-    sw = &swList[swEmitStack[swEmitDepth - 1]];
-    return &sw->cases[sw->emitIdx++];
-}
-
 /* if <condition> <statement> [else ...], cur on the IF */
 void
 stIf2(void)
@@ -49,8 +41,6 @@ stIf2(void)
     struct expr *e1;
 
     for (;;) {
-        hasElse = (ifHasElse[ifEmitIdx >> 3] >> (ifEmitIdx & 7)) & 1;
-        ifEmitIdx++;
         gettoken();
         expect(LPAR, ER_S_NP);
         e1 = parseExpr(PRI_ALL);
@@ -64,6 +54,7 @@ stIf2(void)
         emitExpr(e1);
         FreeExpr(e1);
         parseBlock();
+        hasElse = (cur.type == ELSE);
         emit1(hasElse);  /* has_else comes after then block */
         if (cur.type == ELSE) {
             gettoken();
@@ -89,6 +80,22 @@ stRet2(void)
     if (e1 && e1->type && (e1->type->flags & TF_AGGREGATE) &&
         !(e1->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
         gripe(ER_E_AG);
+    /*
+     * A function pointer returned for a different signature is the
+     * same wrong call as one assigned to the wrong variable.
+     */
+    if (e1 && curFunc && curFunc->type) {
+        struct type *fa, *fb;
+        int nullp;
+
+        fa = fnUnder(curFunc->type->sub);
+        fb = fnUnder(e1->type);
+        nullp = (e1->flags & E_CONST) && e1->v == 0;
+        if (fa || fb) {
+            if (!nullp && (!fa || !fb || !fnCompatible(fa, fb)))
+                gripe(ER_E_FT);
+        }
+    }
     /* Emit: RETURN has_value [expr] */
     e1 = foldTree(e1);
     emit1(RETURN);
@@ -111,23 +118,26 @@ void
 stSwitch2(void)
 {
     struct expr *e1;
-    unsigned char sw_idx;
+    struct swtab *sw;
+    long cntoff;
+    char bodycnt;
 
     gettoken();
     expect(LPAR, ER_S_NP);
     e1 = parseExpr(PRI_ALL);
     expect(RPAR, ER_S_NP);
     expect(BEGIN, ER_S_SB);
-    /* Get this switch's index and push onto emit stack */
-    sw_idx = swEmitIdx++;
-    swEmitStack[swEmitDepth++] = sw_idx;
-    swList[sw_idx].emitIdx = 0;
-    /* Emit switch header: SWITCH has_label case_count expr */
-    /* has_label=0 since cpp handles break lowering */
+    pushSwitch();
+    /*
+     * Emit switch header: SWITCH has_label case_count expr.
+     * has_label=0 since cpp handles break lowering; the case count is
+     * patched when the body ends.
+     */
     e1 = foldTree(e1);
     emit1(SWITCH);
     emit1(0);  /* no label - cpp lowered break to goto */
-    emit1(popCount());
+    cntoff = astTell();
+    emit1(0);
     /*
      * The control is promoted to int, like any other operand that
      * has to meet int-sized company - and the case labels are ints.
@@ -147,9 +157,13 @@ stSwitch2(void)
      */
     emitOperand(e1, inttype);
     FreeExpr(e1);
-    /* Parse body - CASE/DEFAULT emit themselves */
-    statement();
-    swEmitDepth--;
+    /* Parse body - CASE/DEFAULT build the table and patch sections */
+    bodycnt = statement();
+    sw = &swList[swStack[swDepth - 1]];
+    if (sw->count)
+        astPut1(sw->lastoff, (unsigned char)(bodycnt - sw->lastbase));
+    astPut1(cntoff, sw->count);
+    popSwitch();
     expect(END, ER_S_CC);
 }
 

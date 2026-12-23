@@ -8,12 +8,8 @@
  * not our job; except nulls.  those are dirty; the first null is eof.
  */
 #define _XOPEN_SOURCE 500   /* for mkstemp */
-#include <stdlib.h>
-#include <string.h>
+#include "sys.h"
 #include "cpp.h"
-
-#include <fcntl.h>
-#include <unistd.h>
 
 /*
  * the incoming character stream interface
@@ -25,7 +21,7 @@ int lineno;                 /* line number for error messages */
 char *filename;             /* current file name */
 char column;                /* 0=after newline, 1=first char, 2=other */
 char nextcol = 0;
-char namebuf[CPMPATHLEN];
+char namebuf[128];
 
 /*
  * the formal definition of offset is the first unread character.
@@ -51,6 +47,26 @@ static void
 joinpath(char *out, char *dir, char *name)
 {
     int n = strlen(dir);
+
+#ifdef CPM
+    /*
+     * On CP/M there are no directories: a one-letter -I is a drive,
+     * so -Ib and -Ib: both mean "look on B:".  The user-area idiom
+     * adds a digit, so -Ib7 means user 7 of drive B.  Anything longer
+     * is a path that libcpm will reduce to its last component, which
+     * is the current drive.
+     */
+    if ((n == 1 &&
+         ((dir[0] >= 'A' && dir[0] <= 'P') ||
+          (dir[0] >= 'a' && dir[0] <= 'p'))) ||
+        (n == 2 &&
+         ((dir[0] >= 'A' && dir[0] <= 'P') ||
+          (dir[0] >= 'a' && dir[0] <= 'p')) &&
+         dir[1] >= '0' && dir[1] <= '9')) {
+        fmtstr(out, "%s:%s", dir, name);
+        return;
+    }
+#endif
 
     if (n && (dir[n - 1] == '/' || dir[n - 1] == ':'))
         fmtstr(out, "%s%s", dir, name);
@@ -130,10 +146,19 @@ die(char *fmt, char *arg)
 /*
  * System include path for #include <foo.h>
  */
-#ifdef CCC
-char *sysIncPath = "/usr/include";
-#else
+/*
+ * Where <foo.h> is looked for when nothing on the command line says.
+ *
+ * On a target it is /usr/include, which is where the headers are on
+ * both micronix and CP/M.  In the host build there is no target
+ * filesystem to read, so it is the tree the headers are built from.
+ * That is a question about which machine this cpp runs on, not about
+ * which compiler built it, and it asks the host compiler now.
+ */
+#ifdef __GNUC__
 char *sysIncPath = "libsrc/include";
+#else
+char *sysIncPath = "/usr/include";
 #endif
 
 /*
@@ -276,7 +301,7 @@ insertfile(char *name, int sys)
     if (sys && sysIncPath) {
         joinpath(namebuf, sysIncPath, name);
         t->fd = open(namebuf, 0);
-        if (t->fd > 0)
+        if (t->fd >= 0)
             goto found;
     }
 
@@ -289,10 +314,10 @@ insertfile(char *name, int sys)
         else
             strcpy(namebuf, name);
         t->fd = open(namebuf, 0);
-        if (t->fd > 0)
+        if (t->fd >= 0)
             break;
     }
-    if (t->fd == -1)
+    if (t->fd < 0)
         die("cannot find include file: %s\n", name);
 found:
 #ifdef DEBUG
