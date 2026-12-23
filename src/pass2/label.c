@@ -85,12 +85,11 @@ label(Expr *e)
 
 	/* BFEXTRACT: the address, then the same shape as a deref */
 	case BFEXTRACT:
-		e->regs = l > 1 ? l : 1;
-		return;
-
 	/* DEREF: depends on address complexity */
 	case DEREF:
 		e->regs = l > 1 ? l : 1;
+		if (e->op == BFEXTRACT)
+			return;
 		/*
 		 * A load through anything the tree has to work out goes
 		 * through HL: the machine has no ld de,(de), so the walk
@@ -247,12 +246,7 @@ label(Expr *e)
 				return;
 			}
 		}
-		if (l == r)
-			e->regs = l + 1;
-		else
-			e->regs = l > r ? l : r;
-		return;
-
+		/* fall through */
 	/* Binary ops: Sethi-Ullman formula */
 	default:
 		if (l == r)
@@ -278,16 +272,7 @@ label(Expr *e)
 static unsigned char
 iscmpop(unsigned char op)
 {
-	switch (op) {
-	case EQ:
-	case NEQ:
-	case LT:
-	case GT:
-	case LE:
-	case GE:
-		return 1;
-	}
-	return 0;
+	return op >= EQ && op <= GT;
 }
 /*
  * Register assignment: top-down pass to set target registers
@@ -299,6 +284,8 @@ iscmpop(unsigned char op)
 void
 assign(Expr *e, unsigned char tgt)
 {
+	unsigned char cmp;
+
 	if (!e) return;
 
 	e->tgt = tgt;
@@ -405,31 +392,28 @@ assign(Expr *e, unsigned char tgt)
 		 * up: by the time the (ix+d) form is chosen the node no
 		 * longer knows what asked for it.
 		 */
-		if (iscmpop(e->op)) {
+		cmp = iscmpop(e->op);
+		if (cmp) {
 			if (e->left)
 				e->left->nored |= NR_ADDR;
 			if (e->right)
 				e->right->nored |= NR_ADDR;
 		}
-		if (e->regs >= 3 && e->right && e->right->op == NUMBER) {
-			/*
-			 * A constant costs no register - the rule that names
+		if (e->regs >= 3 &&
+		    !(e->right && e->right->op == NUMBER)) {
+			/* Need spill: both children compute to HL */
+			assign(e->left, R_HL);
+			assign(e->right, R_HL);
+		} else if (e->regs >= 2) {
+			/* Need both registers, or a constant on the right:
+			 * a constant costs no register - the rule that names
 			 * it writes it into the instruction - so however dear
 			 * the other side is, there is nothing here to spill
 			 * for.  Sending it to HL with the left made the spill
 			 * path push the left operand, rewrite a bare constant
 			 * to nothing at all, and pop back a copy of what it
 			 * had just pushed: "(v & m) != 0" compared the result
-			 * against itself and was always equal.
-			 */
-			assign(e->left, R_HL);
-			assign(e->right, R_DE);
-		} else if (e->regs >= 3) {
-			/* Need spill: both children compute to HL */
-			assign(e->left, R_HL);
-			assign(e->right, R_HL);
-		} else if (e->regs == 2) {
-			/* Need both registers */
+			 * against itself and was always equal. */
 			assign(e->left, R_HL);
 			assign(e->right, R_DE);
 			/*
@@ -441,9 +425,8 @@ assign(Expr *e, unsigned char tgt)
 			 * comparison and stranded the ones that needed
 			 * reducing - a REGVAR never became INBC.
 			 */
-			if (e->left && ISBYTE(e->left->width) &&
-			    (e->op == EQ || e->op == NEQ || e->op == LT ||
-			     e->op == GT || e->op == LE || e->op == GE) &&
+			if (e->regs == 2 && cmp && e->left &&
+			    ISBYTE(e->left->width) &&
 			    e->right && shouldpres(e->right)) {
 				e->right->nored |= NR_NORED;
 			}

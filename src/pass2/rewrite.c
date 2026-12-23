@@ -17,6 +17,8 @@
 
 /* Label counter for short-circuit jumps */
 int labelcnt;		/* shared with lower.c */
+static void ruleunpack(struct rulep *p, struct rule *r);
+static void ruleunpack(struct rulep *p, struct rule *r);
 
 #ifdef DEBUG
 #include <stdio.h>
@@ -52,6 +54,7 @@ dumphits(void)
 	char *path = getenv("CCC_RULEHITS");
 	FILE *f;
 	int i;
+	struct rule rd;
 
 	if (!path || !(f = fopen(path, "a")))
 		return;
@@ -66,11 +69,13 @@ dumphits(void)
 	 *
 	 * Printed from the rule itself, this cannot drift.
 	 */
-	for (i = 0; i < nrules; i++)
+	for (i = 0; i < nrules; i++) {
+		ruleunpack(&rules[i], &rd);
 		fprintf(f, "%d\t%lu\top=%d lop=%d rop=%d sub=%d sfx=%d%s\n",
-		    i, rulehits[i], ruleop[i], RLOP(&rules[i]), rules[i].rop,
-		    RSUBOP(&rules[i]), rules[i].sfx,
-		    rules[i].asmtpl ? "" : " (transform)");
+		    i, rulehits[i], ruleop[i], RLOP(&rd), rd.rop,
+		    RSUBOP(&rd), rd.sfx,
+		    rd.asmtpl ? "" : " (transform)");
+	}
 	fclose(f);
 }
 #endif
@@ -265,12 +270,12 @@ emitasm(char *tpl, Expr *e)
 			 * is precisely why it must not be left to luck.
 			 */
 			if (*p == '[') {
-				out("\tpush bc\n");
+				out(p2_pushbc);
 				p++;
 				continue;
 			}
 			if (*p == ']') {
-				out("\tpop bc\n");
+				out(p2_popbc);
 				p++;
 				continue;
 			}
@@ -475,7 +480,7 @@ ccflag(unsigned char op, int signed_)
 	case LE:  return signed_ ? F_P : F_NC;	/* swapped: reads as GE */
 	case GT:  return signed_ ? F_M : F_C;	/* swapped: reads as LT */
 	}
-	return F_NZ;
+	return 0;
 }
 /*
  * The replacement op for a rule whose rule's rep is not its op.  Only
@@ -500,17 +505,35 @@ repof(unsigned short idx)
 
 
 
+static void
+ruleunpack(struct rulep *p, struct rule *r)
+{
+	unsigned char b0 = p->a, b1 = p->b;
+	unsigned char sp = b1 >> 2;
+
+	r->asmtpl = p->asmtpl;
+	r->lp = lpdec[b0 & 31];
+	r->rop = ropdec[(b0 >> 5) | ((b1 & 3) << 3)];
+	r->sfx = sfxdec[sp];
+	r->paths = pathdec[sp];
+	r->fd = p->fd;
+}
+
 /*
  * Try to apply a rule
  */
 Expr *
-tryrule(struct rule *rp, Expr *e)
+tryrule(struct rulep *rpp, Expr *e)
 {
 	Expr *n, *src, *num, *lc, *rc;
 	char reg;
 	int off;
 	unsigned char shift, changed;
 	unsigned char newop, oldop, rflags, rdest, rpaths;
+	struct rule rd;
+	struct rule *rp = &rd;
+
+	ruleunpack(rpp, &rd);
 
 	/* Match pattern */
 	if (!pmatch(rp, e))
@@ -559,12 +582,12 @@ tryrule(struct rule *rp, Expr *e)
 #ifdef DEBUG
 	if (VERBOSE(V_RULES))
 		fprintf(stderr, "rewrite: rule %d (op=%d) -> %c\n",
-		    (int)(rp - rules), e->op,
-		    (rpaths & REPALT) ? repof((unsigned short)(rp - rules)) : e->op);
+		    (int)(rpp - rules), e->op,
+		    (rpaths & REPALT) ? repof((unsigned short)(rpp - rules)) : e->op);
 #endif
 
 	oldop = e->op;
-	newop = (rpaths & REPALT) ? repof((unsigned short)(rp - rules)) : e->op;
+	newop = (rpaths & REPALT) ? repof((unsigned short)(rpp - rules)) : e->op;
 	changed = 0;
 
 	/* Get replacement children */
@@ -631,71 +654,38 @@ tryrule(struct rule *rp, Expr *e)
 		return n;
 	}
 
-	/* INDEX -> CODE: the effective address as a value.  add hl only
-	 * takes bc/de/hl/sp, so the index register goes through the
-	 * stack and the displacement is added the ordinary way.
-	 *
-	 * Only for a node that was HANDED a target: an operand a parent
-	 * will dereference carries none, and converting it would steal
-	 * every (reg+d) form before the addressing rules saw it. */
-	if (newop == CODE && oldop == INDEX) {
-		if (!e->tgt)
-			return 0;
-		off = e->u.var.off;
-		reg = e->u.var.reg ? e->u.var.reg : R_IY;
-		if (e->tgt == R_DE) {
-			/* sibling value lives in HL - preserve it */
-			outf("\tpush hl\n\tpush %s\n\tpop hl\n\tld de,%d\n\tadd hl,de\n\tex de,hl\n\tpop hl\n",
-			    idxregname(reg), off);
-			n = mkcode(e->width, R_DE);
-		} else {
-			outf("\tpush %s\n\tpop hl\n", idxregname(reg));
-			if (off)
-				outf("\tld de,%d\n\tadd hl,de\n", off);
-			n = mkcode(e->width, R_HL);
-		}
-		n->dest = e->dest;
-		freeexpr(e);
-		return n;
-	}
-
-	/* Far LOCALVAR -> CODE: form the frame address with 16-bit
-	 * arithmetic (big-array bases sit past the (iy+d) window) */
-	if (newop == CODE && oldop == LOCALVAR) {
-		off = e->u.var.off;
-		if (e->tgt == R_DE) {
-			/* sibling value lives in HL - preserve it */
-			outf("\tpush hl\n\tpush iy\n\tpop hl\n\tld de,%d\n\tadd hl,de\n\tex de,hl\n\tpop hl\n",
-			    off);
-			n = mkcode(e->width, R_DE);
-		} else {
-			outf("\tpush iy\n\tpop hl\n\tld de,%d\n\tadd hl,de\n",
-			    off);
-			n = mkcode(e->width, R_HL);
-		}
-		n->dest = e->dest;
-		freeexpr(e);
-		return n;
-	}
-
 	/*
-	 * PLUS(REGVAR, NUMBER) -> CODE: a member past the (ix+d)
-	 * window.  Same shape as the far LOCALVAR above, with the
-	 * pointer's own register in place of the frame pointer.  Only
-	 * reached when the INDEX conversion refused the displacement.
+	 * INDEX -> CODE, far LOCALVAR -> CODE, and PLUS(REGVAR, NUMBER)
+	 * -> CODE: the three ways an address that the (ix+d)/(iy+d)
+	 * forms cannot reach is worked out as a value in HL.  They emit
+	 * the same two shapes; only where the register and displacement
+	 * come from differs.
 	 */
-	if (newop == CODE && oldop == PLUS && e->left &&
-	    e->left->op == REGVAR && e->right && e->right->op == NUMBER) {
-		reg = e->left->u.var.reg ? e->left->u.var.reg : R_IX;
-		off = (short)e->right->u.val;
+	if (newop == CODE &&
+	    (oldop == INDEX || oldop == LOCALVAR ||
+	     (oldop == PLUS && e->left && e->left->op == REGVAR &&
+	      e->right && e->right->op == NUMBER))) {
+		if (oldop == INDEX) {
+			if (!e->tgt)
+				return 0;
+			off = e->u.var.off;
+			reg = e->u.var.reg ? e->u.var.reg : R_IY;
+		} else if (oldop == LOCALVAR) {
+			off = e->u.var.off;
+			reg = R_IY;
+		} else {
+			off = (short)e->right->u.val;
+			reg = e->left->u.var.reg ? e->left->u.var.reg : R_IX;
+		}
 		if (e->tgt == R_DE) {
 			/* sibling value lives in HL - preserve it */
 			outf("\tpush hl\n\tpush %s\n\tpop hl\n\tld de,%d\n\tadd hl,de\n\tex de,hl\n\tpop hl\n",
 			    idxregname(reg), off);
 			n = mkcode(e->width, R_DE);
 		} else {
-			outf("\tpush %s\n\tpop hl\n\tld de,%d\n\tadd hl,de\n",
-			    idxregname(reg), off);
+			outf(p2_pushreg, idxregname(reg));
+			if (oldop != INDEX || off)
+				outf(p2_ldde, off);
 			n = mkcode(e->width, R_HL);
 		}
 		n->dest = e->dest;
@@ -713,7 +703,7 @@ tryrule(struct rule *rp, Expr *e)
 				outf("\tld e,%d\n", (int)val);
 				n = mkcode('b', R_E);
 			} else {
-				outf("\tld a,%d\n", (int)val);
+				outf(p2_lda, (int)val);
 				n = mkcode('b', R_A);
 			}
 		} else if (w == 'l' || w == 'L') {
@@ -728,7 +718,7 @@ tryrule(struct rule *rp, Expr *e)
 			outf("\tld de,%d\n", (int)val);
 			n = mkcode(e->width, R_DE);
 		} else {
-			outf("\tld hl,%d\n", (int)val);
+			outf(p2_ldhl, (int)val);
 			n = mkcode(e->width, R_HL);
 		}
 		n->dest = e->dest;
@@ -864,23 +854,15 @@ normalize(Expr *e)
 	/* 0 < x becomes x > 0, 0 > x becomes x < 0, etc */
 	if (e->left->op == NUMBER && e->right->op != NUMBER) {
 		switch (e->op) {
-		case LT:
-			t = e->left; e->left = e->right; e->right = t;
-			e->op = GT;
-			break;
-		case GT:
-			t = e->left; e->left = e->right; e->right = t;
-			e->op = LT;
-			break;
-		case LE:
-			t = e->left; e->left = e->right; e->right = t;
-			e->op = GE;
-			break;
-		case GE:
-			t = e->left; e->left = e->right; e->right = t;
-			e->op = LE;
-			break;
+		case LT: e->op = GT; break;
+		case GT: e->op = LT; break;
+		case LE: e->op = GE; break;
+		case GE: e->op = LE; break;
+		default: return;
 		}
+		t = e->left;
+		e->left = e->right;
+		e->right = t;
 	}
 }
 
@@ -1011,15 +993,7 @@ normtree(Expr *e)
 unsigned char
 flipflag(unsigned char f)
 {
-	switch (f) {
-	case F_Z:  return F_NZ;
-	case F_NZ: return F_Z;
-	case F_C:  return F_NC;
-	case F_NC: return F_C;
-	case F_M:  return F_P;
-	case F_P:  return F_M;
-	}
-	return f;
+	return (f >= F_Z && f <= F_P) ? (f ^ 1) : f;
 }
 
 unsigned char
@@ -1078,7 +1052,7 @@ matflag(unsigned char r)
 Expr *
 step(Expr *e)
 {
-	struct rule *rp;
+	struct rulep *rp;
 	Expr *n;
 	unsigned short first;
 	unsigned char slot, cnt;
@@ -1147,11 +1121,11 @@ step(Expr *e)
 		 * by 2 with a helper call.
 		 */
 		if (e->left->op == INBC)
-			out("\tld l,c\n\tld h,b\n");
+			out(p2_ldlc);
 		else if (e->left->op == NUMBER)
-			outf("\tld hl,%d\n", (int)e->left->u.val);
+			outf(p2_ldhl, (int)e->left->u.val);
 		if (e->right->op != INA)
-			out("\tld a,e\n");
+			out(p2_ldae);
 		/*
 		 * $ is the address of the instruction it appears in, so the
 		 * displacements below are counted from each jr itself:
@@ -1164,7 +1138,7 @@ step(Expr *e)
 		 *
 		 * Recount both if the body ever changes size.
 		 */
-		out("\tor a\n");
+		out(p2_ora);
 		if (e->op == LSHIFT)
 			out("\tjr z,$+6\n\tadd hl,hl\n");
 		else if (ISSIGNED(e->width))

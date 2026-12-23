@@ -217,3 +217,33 @@ This iteration extracted the fold arithmetic and struct-member parser stages
 from their oversized parents, shared label formatting, simplified static-name
 and block-body paths, trimmed lexer buffers, and inlined single-use helpers
 only where the linked image shrank.
+
+## Pass2 code generator optimization pass
+
+After a pass2-only size pass on branch `smaller`, keeping every compiler
+source's c1 `.s` output, diagnostics, and exit status byte-identical to the
+pre-change c1, with the runtime suite (`tests/run ccc`) at 114/114 and the
+pass2 self-host parity gate at 10/10 agreeing between Micronix and CP/M 3:
+
+| Metric | Baseline | Current | Change vs baseline |
+|--------|---------:|--------:|-------------------:|
+| c1 static image | 57,298 | 52,606 | -4,692 (-8.2%) |
+| c1 text | 38,782 | 37,107 | -1,675 |
+| c1 data | 18,516 | 15,499 | -3,017 |
+| worst c1 dynamic (`pass1/fold.c`) | 2,909 | 2,875 | -34 |
+| worst c1 stack | 861 | 827 | -34 |
+| worst c1 gap | 5,036 | 9,762 | +4,726 |
+| worst c1 peak (image + dynamic) | 60,207 | 55,481 | -4,726 |
+
+The pass removed dead lowering helpers and an unreachable long-operation
+fallback, packed each rule-table entry from seven bytes to five with
+preprocessor-generated compact codes and inverse tables, shared repeated
+assembly-output strings across modules, and re-encoded the rule templates and
+fragment dictionary with an optimized weighted fragment set (49 fewer data
+bytes were recovered again by optimal per-template tokenization). Code-side
+cleanup merged duplicate address-conversion and zero-test paths in `tryrule`,
+shared the comparison-flag mapping, compacted `baseop`, `reduced`,
+`isdestreg`, `sideeffect`, `flipflag`, and comparison predicates, cached
+decode fields in the matcher, and folded repeated `label`/`assign` cases.
+Diagnostics and stack frames were reduced where measured, and only changes
+that reduced the linked target image were retained.

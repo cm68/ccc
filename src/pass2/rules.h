@@ -64,55 +64,46 @@
  * carries a width of its own.  DEBUG keeps the spellings in rulepat[]
  * for the trace to print.
  */
+#ifdef RULEGEN
 struct rule {
 	char *asmtpl;   /* asm template: $L/$R/$LL/etc for interpolation */
-#ifdef RULEGEN
-	/*
-	 * Only the table generator sees the root op.  The pass does
-	 * not: the table is sorted by it and the generated index
-	 * carries the run's start and length, so a byte per rule
-	 * saying what the index already said is 784 bytes of image.
-	 */
 	unsigned char op;    /* pattern letter of the root */
 	unsigned char lop;   /* left operand, 0 if the root has no children */
-#else
-	/*
-	 * The left operand and the grandchild share a byte: 13 left
-	 * operands and 8 grandchild patterns, four bits and three.
-	 * lopv[] and subopv[] are the inverse; RLOP/RSUBOP below read
-	 * through them.
-	 */
-	unsigned char lp;    /* left operand code << 3 | subop code */
-#endif
 	unsigned char rop;   /* right operand, 0 if unary */
-#ifdef RULEGEN
-	/*
-	 * The grandchild pattern: what sits under one of the two
-	 * operands.  No rule has ever named both, so the pass packs
-	 * it into lp's low bits; the generator keeps it here.
-	 */
 	unsigned char subop;
-#endif
 	unsigned char sfx;   /* width | dest << 3 | left child's width << 5 */
-#ifdef RULEGEN
 	unsigned char rep;   /* replacement op char; exceptions are indexed */
-#endif
 	unsigned char paths; /* lsrc | rsrc<<2 | dsrc<<4 | REPALT */
-#ifndef RULEGEN
-	/*
-	 * The flag byte and the destination byte are never independent:
-	 * the table holds 784 rules but only 57 distinct pairs.  A code
-	 * - four bits of flag, four of destination - names one of the
-	 * pairs and spends a byte instead of two.  flagv[]/destv[] are
-	 * the inverse; RFLAGS/RDEST below read through them.
-	 */
-	unsigned char fd;    /* flag code << 4 | destination code */
-#else
 	unsigned char flags;
 	unsigned char destval; /* result location: R_HL, R_A, etc (0=none) */
-#endif
 };
-
+extern struct rule rules[];
+#else
+/*
+ * The decoded rule the engine works with, and the compact entry the
+ * table actually stores.  Four bytes hold the three small codes, the
+ * paths byte and the flag/destination byte: lp and the two pattern
+ * fields are five bits each, packed across the first two bytes.
+ */
+struct rule {
+	char *asmtpl;
+	unsigned char lp;
+	unsigned char rop;
+	unsigned char sfx;
+	unsigned char paths;
+	unsigned char fd;
+};
+struct rulep {
+	char *asmtpl;
+	unsigned char a, b;	/* lp/rop codes and the sfx/path pair */
+	unsigned char fd;
+};
+extern struct rulep rules[];
+extern unsigned char lpdec[28];
+extern unsigned char ropdec[29];
+extern unsigned char sfxdec[64];
+extern unsigned char pathdec[64];
+#endif
 #ifndef RULEGEN
 extern unsigned char flagv[16];
 extern unsigned char destv[16];
@@ -188,8 +179,6 @@ extern unsigned char subopv[8];
 #define RP_LLOP(rp) (((rp)->paths & RP_SUBR) ? 0 : RSUBOP(rp))
 #define RP_RLOP(rp) (((rp)->paths & RP_SUBR) ? RSUBOP(rp) : 0)
 
-/* Rule table (defined in rules.c) */
-extern struct rule rules[];
 
 #ifdef RULEGEN
 /*

@@ -74,20 +74,21 @@ opmatch(unsigned char pat, Expr *e)
 	if (pat == P_NULL) return e == NULL;
 	/*
 	 * Every pattern below this line names a node, so say once that
-	 * there has to be one.  It was said ten times over, and this is
-	 * the matcher's innermost question - asked for every pattern
-	 * byte of every rule against every node.
+	 * there has to be one.
 	 */
 	if (!e) return 0;
-	if (pat == P_NUM) return e->op == NUMBER;
-	if (pat == P_POW2) return e->op == NUMBER && ispow2(e->u.val) > 0;
-	if (pat == P_ZERO) return e->op == NUMBER && e->u.val == 0;
-	if (pat == P_SMALL) return e->op == NUMBER && e->u.val >= 1 && e->u.val <= 4;
-	if (pat == P_EIGHT) return e->op == NUMBER && e->u.val == 8;
+	if (pat < P_EIGHT) return e->op == pat;
+	if (e->op != NUMBER) return 0;
+	if (pat == P_NUM) return 1;
+	if (pat == P_POW2) return ispow2(e->u.val) > 0;
+	if (pat == P_ZERO) return e->u.val == 0;
+	if (pat == P_SMALL) return e->u.val >= 1 && e->u.val <= 4;
+	if (pat == P_EIGHT) return e->u.val == 8;
 	if (pat >= P_MUL40 && pat <= P_MUL3)
-		return e->op == NUMBER && e->u.val == multab[pat-238];
-	return e->op == pat;
+		return e->u.val == multab[pat-238];
+	return 0;
 }
+
 /*
  * Does one node answer to a pattern letter, and to a width if the
  * pattern named one?
@@ -119,12 +120,13 @@ pnode(unsigned char pat, unsigned char w, Expr *e)
 int
 pmatch(struct rule *rp, Expr *e)
 {
-	unsigned char d, lop;
+	unsigned char d, lop, sfx, paths, sub;
 	Expr *k;
 
-	if (!pnode(e->op, SFX_W(rp->sfx), e))
+	sfx = rp->sfx;
+	if (!pnode(e->op, SFX_W(sfx), e))
 		return 0;
-	d = SFX_D(rp->sfx);
+	d = SFX_D(sfx);
 	lop = RLOP(rp);
 	if (d) {
 		if (!e)
@@ -153,17 +155,21 @@ pmatch(struct rule *rp, Expr *e)
 		return 0;
 	if (!lop)
 		return 1;
-	k = e ? e->left : (Expr *)0;
-	if (!pnode(lop, SFX_LW(rp->sfx), k))
+	paths = rp->paths;
+	sub = RSUBOP(rp);
+	k = e->left;
+	if (!pnode(lop, SFX_LW(sfx), k))
 		return 0;
-	if (RP_LLOP(rp) && !pnode(RP_LLOP(rp), 0, k ? k->left : (Expr *)0))
+	if (!(paths & RP_SUBR) && sub &&
+	    !pnode(sub, 0, k ? k->left : (Expr *)0))
 		return 0;
 	if (!rp->rop)
 		return 1;
-	k = e ? e->right : (Expr *)0;
+	k = e->right;
 	if (!pnode(rp->rop, 0, k))
 		return 0;
-	if (RP_RLOP(rp) && !pnode(RP_RLOP(rp), 0, k ? k->left : (Expr *)0))
+	if ((paths & RP_SUBR) && sub &&
+	    !pnode(sub, 0, k ? k->left : (Expr *)0))
 		return 0;
 	return 1;
 }

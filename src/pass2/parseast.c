@@ -439,11 +439,6 @@ bcinuse(void)
  * imul.s.  This is what makes fenter, fentn and fentx reachable at
  * all - they had been dead code, unreachable through this test.
  */
-int
-savesbc(void)
-{
-	return bcinuse();
-}
 
 void
 emitprolog(void)
@@ -505,7 +500,7 @@ emitprolog(void)
 	noframe = (nparams == 0 && framesize == 0 && savebase == 0);
 	if (noframe) {
 		/* the saves are still owed - just no frame around them */
-		if (savesbc())
+		if (bcinuse())
 			out("\tpush\tbc\n");
 		if (regsused & REGBIT(R_IX))
 			out("\tpush\tix\n");
@@ -551,7 +546,7 @@ emitprolog(void)
 		 * call, and leaving it to the peephole to substitute meant
 		 * paying the eight in every build that does not run it.
 		 */
-		h = savesbc() ?
+		h = bcinuse() ?
 		      ((regsused & REGBIT(R_IX)) ? "fentbx" : "fentb") :
 		      ((regsused & REGBIT(R_IX)) ? "fentx" : "fentn");
 
@@ -575,13 +570,13 @@ emitprolog(void)
 		 * the tree's own and takes no flags, and "%-3d" put the
 		 * number down followed by a literal d.
 		 */
-		if (!savesbc() && !(regsused & REGBIT(R_IX)) && savebase == 0)
+		if (!bcinuse() && !(regsused & REGBIT(R_IX)) && savebase == 0)
 			outf("\tcall\tfenter%s\n", sfx);
 		else
 			outf("\tcall\t%s%s\n\t.dw\t%d  \n", h, sfx, -savebase);
 
 		off = -savebase;
-		if (savesbc()) {
+		if (bcinuse()) {
 			off -= 2;
 			bcoff = off;
 			if (bcoff < -128)
@@ -657,7 +652,7 @@ emitepilog(void)
 	if (noframe) {
 		if (regsused & REGBIT(R_IX))
 			out("\tpop\tix\n");
-		if (savesbc())
+		if (bcinuse())
 			out("\tpop\tbc\n");
 		out("\tret\n");
 		return;
@@ -688,11 +683,11 @@ emitepilog(void)
 	{
 	char *sfx = nparams == 0 ? "" : (ISLONG(arg1w) ? "q" : "w");
 
-	if (savesbc() || (regsused & REGBIT(R_IX))) {
+	if (bcinuse() || (regsused & REGBIT(R_IX))) {
 		char *h;
 		short off;
 
-		if (!savesbc()) {
+		if (!bcinuse()) {
 			h = "fexx";
 			off = ixoff;
 		} else if (!(regsused & REGBIT(R_IX))) {
@@ -916,7 +911,7 @@ parseStmt(void)
 		 * ret from the middle of one would return through the
 		 * saved register.
 		 */
-		if (noframe && !savesbc() && !(regsused & REGBIT(R_IX))) {
+		if (noframe && !bcinuse() && !(regsused & REGBIT(R_IX))) {
 			out("\tret\n");
 			return;
 		}
@@ -1031,7 +1026,7 @@ parseStmt(void)
 			 * worth hearing about, not guessing around.
 			 */
 			if (e && e->op == INBC) {
-				out("\tld l,c\n\tld h,b\n");
+				out(p2_ldlc);
 			} else if (e && !isbyte && e->op != INHL) {
 				out("\t.error switch control unreduced\n");
 			}
@@ -1076,7 +1071,7 @@ parseStmt(void)
 			 * it gets here - so the high half is zero.
 			 */
 			if (sw->isbyte)
-				out("\tld l,a\n\tld h,0\n");
+				out(p2_ldlah0);
 		} else if (!sw->isbyte) {
 			out("\tld a,h\n\tor a\n\tjp nz,");
 			swlabel('N', sw->id, -1);
