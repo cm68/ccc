@@ -26,16 +26,18 @@ extern void freeNode(struct expr *e);
 void
 wrapconst(struct expr *n)
 {
-    if (!n->type || (n->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
+    if (!n->type || isaddr(n->type))
         return;
     if (n->type->size == 1) {
-        n->v &= 0xff;
-        if (!(n->type->flags & TF_UNSIGNED) && (n->v & 0x80))
-            n->v |= 0xffffff00L;
+        if (n->type->flags & TF_UNSIGNED)
+            n->v &= 0xff;
+        else
+            n->v = (long)(char)n->v;
     } else if (n->type->size == 2) {
-        n->v &= 0xffff;
-        if (!(n->type->flags & TF_UNSIGNED) && (n->v & 0x8000L))
-            n->v |= 0xffff0000L;
+        if (n->type->flags & TF_UNSIGNED)
+            n->v &= 0xffff;
+        else
+            n->v = (long)(short)n->v;
     }
 }
 
@@ -131,7 +133,7 @@ foldNode(struct expr *e)
         (e->type->size <= 2 ||
          (e->type->size == 4 && (e->op == NEG || e->op == NOT ||
                                   e->op == WIDEN || e->op == SEXT))) &&
-        !(e->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC))) {
+        !isaddr(e->type)) {
         unsigned long uv;
 
         left = e->left;
@@ -351,10 +353,8 @@ foldNode(struct expr *e)
     if (op >= EQ && op <= GT) {
         unsigned char lu, ru, u;
 
-        lu = left->type && left->type->size > 2 &&
-            !(left->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
-        ru = right->type && right->type->size > 2 &&
-            !(right->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
+        lu = left->type && left->type->size > 2 && !isaddr(left->type);
+        ru = right->type && right->type->size > 2 && !isaddr(right->type);
         if (lu || ru) {
             char c;
 

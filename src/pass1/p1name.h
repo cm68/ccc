@@ -116,7 +116,7 @@ extern struct name *newName(unsigned short id, kind k, struct type *t,
     unsigned char is_tag);
 extern struct name *addName(struct name *n);
 extern struct name *findName(unsigned short id, unsigned char is_tag);
-extern void pushScope(char *name);
+extern void pushScope(void);
 extern void popScope(void);
 
 extern unsigned char lexlevel;

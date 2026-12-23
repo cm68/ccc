@@ -146,7 +146,7 @@ process(char *f, char *o1, char *o2)
      * strN phase 1 emitted are the ones phase 2 refers to - the same
      * lockstep the file-wide code kept by resetting it to zero.
      */
-    pushScope("global");
+    pushScope();
     for (;;) {
         long spanBase = curStart;
         unsigned short spanStr = globalStrCtr;

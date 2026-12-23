@@ -98,12 +98,34 @@ struct expr *scaleptr(struct expr *e);
  * one arm's worth of spill instead of the union of all of them.
  */
 
+static struct expr *
+parseTernary(struct expr *c)
+{
+	struct expr *e2, *e3, *e4;
+	struct type *tt, *ft;
+
+	e2 = parseExpr(0);
+	expect(COLON, ER_E_SP);
+	e3 = parseExpr(OP_PRI_COMMA);
+	e4 = mkbin(COLON, e2, e3, NULL);
+	tt = e2 ? e2->type : NULL;
+	ft = e3 ? e3->type : NULL;
+	if (ft && (!tt || ft->size > tt->size))
+		tt = ft;
+	else if (tt && ft && ft->size == tt->size &&
+	    (ft->flags & TF_UNSIGNED) != (tt->flags & TF_UNSIGNED) &&
+	    isBasicType(tt) && isBasicType(ft))
+		tt = tt->size == 1 ? inttype :
+		     tt->size == 2 ? ushorttype : ulongtype;
+	return mkbin(QUES, c, e4, tt);
+}
+
 struct expr *
 parseExpr(unsigned char pri)
 {
 	unsigned char op, p, is_assignment;
 	struct expr *e;
-	struct expr *e1, *e2, *e3, *e4;
+	struct expr *e1;
 	struct type *assign_type;
 	struct var *vp;
 
@@ -153,77 +175,7 @@ parseExpr(unsigned char pri)
          * condition ? true : false
          */
         if (op == QUES) {
-            e1 = e;  /* condition */
-
-            // Parse the true expression
-            e2 = parseExpr(0);  /* true_expr */
-
-            // Expect and consume COLON
-            expect(COLON, ER_E_SP);
-
-            /*
-             * The false arm is a conditional-expression, not a full
-             * one: a nested ?: belongs to it and a comma does not.
-             * Parsed at priority 0 it took everything, so the comma
-             * separating the next argument of a call read as the comma
-             * operator and the whole rest of the argument list became
-             * part of the else branch.
-             *
-             *	printf("%s:%d: %s\n", f ? f : "?", line, msg)
-             *
-             * came through as a call of two arguments whose second was
-             * "f ? f : ("?", line, msg)", and printf was handed one
-             * value where it wanted three.  Every diagnostic gripe()
-             * printed had this shape.
-             */
-            e3 = parseExpr(OP_PRI_COMMA);  /* false_expr */
-
-            // Build tree: QUES(condition, COLON(true_expr, false_expr))
-            e4 = mkbin(COLON, e2, e3, NULL);
-            /*
-             * The type is the arms' COMMON type, not the true arm's.
-             * A small constant is typed by its value, so
-             * "g ? 225 : 11104" wore ubyte - the true arm's coat -
-             * and the conversion to the destination then threw away
-             * the high byte of whichever arm had one: the false arm
-             * came back as 96.
-             *
-             * A tie in size with the sign disagreeing has no winner
-             * AT THAT SIZE: "g ? 128 : -1" wants 128 read unsigned
-             * and -1 read signed, and no one-byte type is both, so a
-             * rule that picks an arm - the first, or the signed one -
-             * gets the other arm wrong.
-             *
-             * Promote instead, as C's integer promotions do.  A
-             * one-byte tie goes to int, which holds both arms and
-             * settles the case that was reported: "g ? 1 : -1".  1 is
-             * a ubyte by its value, so the tie used to resolve to
-             * ubyte and the -1 came back 255 - or 65535 once the
-             * result was converted to a long.
-             *
-             * A two-byte tie goes to unsigned int and a four-byte one
-             * to unsigned long, because there int is the same width
-             * and cannot hold all of the unsigned type's values.  The
-             * WIDTH matters as much as the value: yacc passes
-             * "(levprd[i]&ACTFLAG) ? i : 999" to fprintf, a two-byte
-             * tie, and widening it past two bytes moved every
-             * argument after it.
-             */
-            {
-                struct type *tt = e2 ? e2->type : NULL;
-                struct type *ft = e3 ? e3->type : NULL;
-
-                if (ft && (!tt || ft->size > tt->size))
-                    tt = ft;
-                else if (tt && ft && ft->size == tt->size &&
-                    (ft->flags & TF_UNSIGNED) != (tt->flags & TF_UNSIGNED) &&
-                    isBasicType(tt) && isBasicType(ft))
-                    tt = tt->size == 1 ? inttype :
-                         tt->size == 2 ? ushorttype : ulongtype;
-                e = mkbin(QUES, e1, e4, tt);
-            }
-
-            /* Skip the rest of the loop and continue with next operator */
+            e = parseTernary(e);
             continue;
         }
 

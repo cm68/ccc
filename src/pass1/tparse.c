@@ -546,8 +546,7 @@ getbasetype()
     /*
      * struct or union [name] [ { members } ]
      */
-    if (cur.type == STRUCT || cur.type == UNION) {
-        is_union = (cur.type == UNION);
+    is_union = (cur.type == UNION);
         gettoken();
         n = 0;
         s = 0;
@@ -735,10 +734,6 @@ getbasetype()
         }
 
         return t;
-    }
-
-    gripe(ER_T_UT);
-    return 0;
 }
 
 /*

@@ -223,7 +223,7 @@ demote(struct expr *e, struct type *t)
 unsigned char
 valwidth(struct type *t)
 {
-	if (!t || (t->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
+	if (!t || isaddr(t))
 		return 2;
 	return t->size;
 }
@@ -276,7 +276,7 @@ typeSfx(struct type *t)
 	if (!t)
 		return 's';  /* default to short */
 
-	if (t->flags & (TF_POINTER | TF_ARRAY | TF_FUNC))
+	if (isaddr(t))
 		return 's';  /* address-valued: 16 bits, whatever the extent */
 
 	/* Check primitive types by size */
@@ -357,7 +357,7 @@ emitChild(struct expr *e)
 void
 cmpunsigned(struct expr *e)
 {
-	if (e && e->type && (e->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC)))
+	if (e && isaddr(e->type))
 		e->type = ushorttype;
 }
 /*

@@ -90,7 +90,7 @@ emitOperand(struct expr *e, struct type *t)
 	 * the canonical pointer.
 	 */
 	if (t && e->type->size < t->size &&
-	    !(e->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC))) {
+	    !isaddr(e->type)) {
 		if (e->op == CONST) {
 			/*
 			 * A constant is the same value at any width, so it
@@ -162,7 +162,7 @@ emitAssignRHS(unsigned char op, struct expr *e, struct type *t)
 		e = foldTree(e);
 
 	if (e && t && e->type->size > t->size &&
-	    !(e->type->flags & (TF_POINTER | TF_ARRAY | TF_FUNC))) {
+	    !isaddr(e->type)) {
 		if (e->op == CONST || (e->flags & E_CONST)) {
 			e->type = t;
 		} else {
@@ -597,8 +597,7 @@ emitExpr(struct expr *e)
 			 */
 			if (right->type && type &&
 			    right->type->size < type->size &&
-			    !(right->type->flags &
-			      (TF_POINTER | TF_ARRAY | TF_FUNC))) {
+			    !isaddr(right->type)) {
 				emit1((right->type->flags & TF_UNSIGNED) ?
 				    WIDEN : SEXT);
 				emit1(typeSfx(type));

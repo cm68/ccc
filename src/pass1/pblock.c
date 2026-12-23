@@ -14,8 +14,6 @@
 #include "p1stmt.h"
 #include "p1lex.h"
 
-char *blockname();
-
 
 /*
  * Parse a braced block body.
@@ -30,7 +28,7 @@ parseBlockEx(unsigned char emitHdr)
 	char cnt;
 
 	expect(BEGIN, ER_S_SB);
-	pushScope(blockname());
+	pushScope();
 	/* In phase 2, emit block header since we consumed BEGIN.  Its
 	 * statement count is only known when the body ends, so the byte
 	 * is a placeholder until then. */

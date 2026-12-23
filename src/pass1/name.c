@@ -190,13 +190,8 @@ dropName(struct name *n)
  *   n - Scope name for debugging (currently unused)
  */
 void
-pushScope(char *n)
+pushScope(void)
 {
-#ifdef DEBUG
-    if (VERBOSE(V_SCOPE)) {
-        fdprintf(2, "pushScope(%s): %d -> %d (phase=%d)\n", n ? n : "?", lexlevel, lexlevel + 1, phase);
-    }
-#endif
     lexlevel++;
     /*
      * Number the blocks within a function as they are entered, so a

@@ -105,6 +105,7 @@ extern char incomplete(struct type *t);
 extern unsigned char parseSclass();
 extern char isBasicType(struct type *t);
 struct type *getType(char flags, struct type *sub, int count);
+char isaddr(struct type *t);
 int typesize(struct type *t);
 struct type *fnArgType(struct type *t, unsigned char i);
 extern char sameRet(struct type *t1, struct type *t2);

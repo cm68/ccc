@@ -433,6 +433,9 @@ void asmDbStr(unsigned char *data, int len)
 	i = 0;
 	while (i <= len) {  /* <= to include null terminator */
 		c = (i < len) ? data[i] : 0;
+		if (needcomma)
+			asmStr(", ");
+		needcomma = 1;
 
 		/* Check for printable run */
 		if (c >= 0x20 && c <= 0x7e && c != '"' && c != '\\') {
@@ -446,8 +449,6 @@ void asmDbStr(unsigned char *data, int len)
 				i++;
 			}
 			/* Emit the printable run as "string" */
-			if (needcomma)
-				asmStr(", ");
 			asmStr("\"");
 			p = asciibuf;
 			while (start < i) {
@@ -456,16 +457,12 @@ void asmDbStr(unsigned char *data, int len)
 			*p = 0;
 			asmStr(asciibuf);
 			asmStr("\"");
-			needcomma = 1;
 		} else {
 			/* Emit non-printable as hex */
-			if (needcomma)
-				asmStr(", ");
 			fmtstr(asciibuf, "0x%c%c",
 			    "0123456789abcdef"[(c >> 4) & 0xf],
 			    "0123456789abcdef"[c & 0xf]);
 			asmStr(asciibuf);
-			needcomma = 1;
 			i++;
 		}
 	}

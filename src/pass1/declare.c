@@ -49,39 +49,6 @@ freeNameList(struct name *p)
     }
 }
 
-static int
-fargsSame(struct farg *a, struct farg *b)
-{
-    while (a && b) {
-        if (a->type != b->type)
-            return 0;
-        a = a->next;
-        b = b->next;
-    }
-    return a == b;
-}
-
-static struct type *
-fnAlloc(struct type *ret, struct farg *params, unsigned char variadic)
-{
-    struct type *t;
-    unsigned char vf;
-
-    vf = variadic ? TF_VARIADIC : 0;
-    for (t = fntypes; t; t = t->next)
-        if (t->sub == ret && (t->flags & TF_VARIADIC) == vf &&
-            fargsSame((struct farg *)t->elem, params))
-            return t;
-    t = (struct type *)permalloc(sizeof(*t));
-    t->flags = TF_FUNC | vf;
-    t->sub = ret;
-    t->count = 1;               /* elem is a farg list */
-    t->elem = (struct name *)params;
-    t->next = fntypes;
-    fntypes = t;
-    return t;
-}
-
 /*
  * The canonical type for a signature spelled as a parameter name
  * list.  The table is searched first, so a repeated signature does
@@ -120,7 +87,14 @@ fnType(struct type *ret, struct name *params, unsigned char variadic)
             tailp = &f->next;
         }
     }
-    return fnAlloc(ret, fa, vf);
+    t = (struct type *)permalloc(sizeof(*t));
+    t->flags = TF_FUNC | vf;
+    t->sub = ret;
+    t->count = 1;
+    t->elem = (struct name *)fa;
+    t->next = fntypes;
+    fntypes = t;
+    return t;
 }
 
 /*

@@ -176,3 +176,24 @@ checks and emission fragments, narrowed byte-sized state and predicate
 returns, simplified list and constant construction paths, and inlined only
 single-site helpers where the measured target text shrank. Pass0 was not
 changed.
+
+## Pass1 parser second optimization pass
+
+After a second pass1-only iteration on branch `smaller`, again keeping all 59
+compiler sources' `.ast`, `.dat` and `.nam` outputs byte-identical:
+
+| Metric | Baseline | Previous pass1 | Current | Change vs baseline |
+|--------|---------:|---------------:|--------:|-------------------:|
+| c0 static image | 47,875 | 44,813 | 44,107 | -3,768 (-7.9%) |
+| c0 text | 44,802 | 41,772 | 41,091 | -3,711 |
+| c0 data | 3,073 | 3,041 | 3,016 | -57 |
+| worst c0 dynamic (`pass2/lower.c`) | 11,913 | 11,495 | 11,495 | -418 |
+| worst c0 stack | 1,077 | 659 | 659 | -418 |
+| worst c0 gap | 5,455 | 8,935 | 9,641 | +4,186 |
+| worst c0 peak (image + dynamic) | 59,788 | 56,308 | 55,602 | -4,186 |
+
+This iteration removed a redundant function-type cache search (`fnAlloc` /
+`fargsSame`), split the scalar initializer and ternary parsing paths out of
+their oversized parents, simplified sign wrapping and address/aggregate
+predicates, merged statement counting paths, removed dead arguments from
+`pushScope`, and retained only measured text reductions.

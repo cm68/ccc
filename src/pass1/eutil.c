@@ -309,8 +309,7 @@ mkIncDec(struct expr *operand, unsigned char inc_op, unsigned char is_postfix)
 char
 isaggr(struct type *t)
 {
-	return t && (t->flags & TF_AGGREGATE) &&
-	    !(t->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
+	return t && (t->flags & TF_AGGREGATE) && !isaddr(t);
 }
 
 /*
@@ -335,6 +334,12 @@ fnCompatExpr(struct type *dst, struct expr *src, unsigned char relax)
 	if (relax && fb && !fa && intscalar)
 		return 1;
 	return fa && fb && fnCompatible(fa, fb);
+}
+
+char
+isaddr(struct type *t)
+{
+	return t && (t->flags & (TF_POINTER | TF_ARRAY | TF_FUNC));
 }
 
 /*

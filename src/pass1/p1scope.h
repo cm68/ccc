@@ -10,7 +10,7 @@
 extern unsigned char lexlevel;
 extern char spanStop;	/* a function definition just ended */
 
-void pushScope(char *name);
+void pushScope(void);
 void popScope(void);
 
 #endif

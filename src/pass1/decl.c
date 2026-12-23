@@ -66,7 +66,6 @@ parsefunc(struct name *f)
 	 * declaration's entries until the body has been emitted.
 	 */
 	declf = f;
-	params = fnparamsGet(f);
 
 	/* In phase 2, lookup the function definition from phase 1 to get
 	 * its u.locals which contains locals for register allocation.
@@ -79,8 +78,7 @@ parsefunc(struct name *f)
 			f = phase1_func;  /* Use the phase 1 version with u.locals */
 		}
 	}
-	if (!params)
-		params = fnparamsGet(f);
+	params = fnparamsGet(f);
 
 #ifdef DEBUG
 	if (phase == 2 && VERBOSE(V_PHASE2))
@@ -97,7 +95,7 @@ parsefunc(struct name *f)
 	gravemark = deadNames;
 
 	// Push a new scope for the function body
-	pushScope(nameOf(f->id));
+	pushScope();
 
 	// Install function parameters into the scope at level 2
 	// Read the declaration's parameter entries but create NEW entries at level 2
@@ -332,7 +330,7 @@ parseSpan()
 void
 parse()
 {
-	pushScope("global");
+	pushScope();
 	while (cur.type != E_O_F)
 		parseSpan();
 	popScope();
