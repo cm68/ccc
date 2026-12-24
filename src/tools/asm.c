@@ -13,26 +13,18 @@
  * Changed: <2025-12-22 10:17:38 curt>
  *
  */
-#ifdef linux
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#else
-#include <stdio.h>
-#endif
+#include <unistd.h>
 
 #include "asm.h"
 #include <obj.h>
 
 /*
- * segment names and the relocation writer, both in wsobj.c
+ * segment names for diagnostics
  */
-#include <stdlib.h>
-#include <string.h>
-extern char *wsSegNames[];
-extern void wsEncBump();
-extern void wsEncReloc();
-extern void wsEndReloc();
+static char *segname[] = { "undef", "text", "data", "bss", "abs", "ext" };
 
 #ifdef DEBUG
 extern char verbose;
@@ -46,8 +38,9 @@ extern char verbose;
  */
 #endif
 
-extern FILE *infp;
-extern FILE *inbuffp;
+extern int infd;
+extern int inbuffd;
+extern char std_in;
 extern int lineNum;
 extern char *infile;
 extern char m_flag;
@@ -187,9 +180,6 @@ struct oprnd op_table[] = {
 
 #define TOKLEN 19
 
-/* use wsSegNames from wsobj.c */
-#define segname wsSegNames
-
 /*
  * symbols come in a couple of flavors that are driven by
  * the assembler semantics:
@@ -260,7 +250,7 @@ struct relrec {
     unsigned char hilo;
 };
 
-extern FILE *relfp;             /* the scratch file, opened in asz.c */
+extern int relfd;               /* the scratch file, opened in asz.c */
 long nrel;                      /* records written to it */
 
 extern unsigned char *lineptr;
@@ -415,7 +405,7 @@ static struct arena jumparena;  /* jumps: dead after relax_jmp */
  */
 #define JR_REACH    192         /* a target beyond this is unreachable */
 #define JR_HOLD     384         /* a node is final two reaches back */
-#define MAXOPEN     128         /* 384/3 */
+#define MAXOPEN     32         /* measured corpus max is under 32 */
 
 struct open {
     unsigned short idx;         /* the jump's ordinal, its name in jrbits */
@@ -435,7 +425,7 @@ static unsigned char nopen;
  * the tree, has 733.  Past that a jump simply keeps its bit clear and
  * stays a jp, which is correct and a byte longer.
  */
-#define JRBYTES 1024
+#define JRBYTES 192
 
 static unsigned char jrbits[JRBYTES];
 static unsigned short jrbytes = JRBYTES;
@@ -444,10 +434,6 @@ static unsigned short jidx;     /* ordinal of the jump being handled */
 void keep_relaxed();
 
 
-/* prototypes for functions defined below */
-void wsEncBump(FILE *, int);
-void wsEncReloc(FILE *, int, int, int);
-void wsEndReloc(FILE *);
 char *
 arena_alloc(a, n)
 struct arena *a;
@@ -535,7 +521,7 @@ char segment;
  * follows at the end.
  */
 extern char l_flag;
-extern FILE *lstfp;
+extern int lstfd;
 extern unsigned char linebuf[];
 extern struct symbol *symbols;
 static unsigned short lst_addr;
@@ -545,6 +531,7 @@ static int lst_have;		/* bytes captured */
 static int lst_count;		/* bytes emitted */
 static char lst_text[256];
 static char lst_live;		/* a line is being collected */
+static char lst_linebuf[320];
 
 void
 list_line()
@@ -554,20 +541,31 @@ list_line()
 
 	if (!l_flag || pass != 1)
 		return;
-	if (lst_live && lstfp &&
+	if (lst_live && lstfd >= 0 &&
 	    lst_text[0] != 0 && lst_text[0] != '\n') {
 		register unsigned char *bp = lst_bytes;
-		fprintf(lstfp, "%c %04x  ", "?tdb"[lst_seg], lst_addr);
-		for (i = lst_have; i; i--)
-			fprintf(lstfp, "%02x ", *bp++);
-		if (lst_count > lst_have)
-			fprintf(lstfp, "+%d", lst_count - lst_have);
+		char *q = lst_linebuf;
+
+		*q++ = "?tdb"[lst_seg];
+		*q++ = ' ';
+		q = puthex(q, lst_addr, 4);
+		*q++ = ' ';
+		*q++ = ' ';
+		for (i = lst_have; i; i--) {
+			q = puthex(q, *bp++, 2);
+			*q++ = ' ';
+		}
+		if (lst_count > lst_have) {
+			*q++ = '+';
+			q = putdec(q, lst_count - lst_have);
+		}
 		for (i = 3 * lst_have + (lst_count > lst_have ? 3 : 0);
 		    i < 20; i++)
-			fputc(' ', lstfp);
+			*q++ = ' ';
 		for (p = lst_text; *p && *p != '\n'; p++)
-			fputc(*p, lstfp);
-		fputc('\n', lstfp);
+			*q++ = *p;
+		*q++ = '\n';
+		wrall(lstfd, lst_linebuf, q - lst_linebuf);
 	}
 	/* start collecting the line about to be read */
 	lst_addr = cur_address;
@@ -601,14 +599,28 @@ void
 list_symbols()
 {
 	struct symbol *sym;
+	char *q;
 
-	if (!l_flag || !lstfp)
+	if (!l_flag || lstfd < 0)
 		return;
 	list_line();		/* the final line's record */
-	fprintf(lstfp, "\nsymbols:\n");
-	for (sym = symbols; sym; sym = sym->next)
-		fprintf(lstfp, "%c %04x  %s\n",
-		    "utdbae"[sym->seg], sym->value, sym->name);
+	wrall(lstfd, "\nsymbols:\n", 10);
+	for (sym = symbols; sym; sym = sym->next) {
+		q = lst_linebuf;
+		*q++ = "utdbae"[sym->seg];
+		*q++ = ' ';
+		q = puthex(q, sym->value, 4);
+		*q++ = ' ';
+		*q++ = ' ';
+		{
+			register char *sp = sym->name;
+
+			while (*sp)
+				*q++ = *sp++;
+		}
+		*q++ = '\n';
+		wrall(lstfd, lst_linebuf, q - lst_linebuf);
+	}
 }
 
 
@@ -801,8 +813,14 @@ local_mksym(n)
 int n;
 {
     char name[16];
+    char *p = name;
 
-    sprintf(name, "__L%d_%04d", n, local_seq++);
+    *p++ = '_';
+    *p++ = '_';
+    *p++ = 'L';
+    p = putdec(p, n);
+    *p++ = '_';
+    putdecw(p, local_seq++, 4);
     return sym_update(name, SEG_UNDEF, 0, 0);
 }
 
@@ -1003,8 +1021,14 @@ get_token()
         }
 
         if (i > (m_flag ? 10 : 16)) {  /* >9 or >15 chars plus null terminator */
-            printf("%s:%d warning: symbol '%s' longer than %d characters\n",
-                   infile, lineNum, token_buf, m_flag ? 9 : 15);
+            say(infile);
+            say(":");
+            sayint(lineNum);
+            say(" warning: symbol '");
+            say(token_buf);
+            say("' longer than ");
+            sayint(m_flag ? 9 : 15);
+            say(" characters\n");
         }
         c = T_NAME;
     }
@@ -1136,7 +1160,8 @@ unsigned char c;
 
 	if (cur_token != c) {
         char s[20];
-        sprintf(s, " %d", c);
+        s[0] = ' ';
+        putdec(s + 1, c);
 		gripe2("expected character", s);
 	}
 }
@@ -1262,7 +1287,13 @@ int visible;
 	 */
     if ((sym->seg != SEG_UNDEF) &&
         (sym->seg != seg)) {
-		printf("pass: %d from: %s to: %s\n", pass, segname[sym->seg], segname[seg]);
+		say("pass: ");
+		sayint(pass);
+		say(" from: ");
+		say(segname[sym->seg]);
+		say(" to: ");
+		say(segname[seg]);
+		say("\n");
         gripe2("segment for symbol changed", name);
     }
     /*
@@ -1298,8 +1329,8 @@ struct rhead *rh;
     rh->tail = 0;
     rh->head = 0;
     nrel = 0;
-    if (relfp)
-        fseek(relfp, 0L, SEEK_SET);
+    if (relfd >= 0)
+        seek0(relfd);
 }
 
 /*
@@ -1356,7 +1387,6 @@ unsigned short addr;
 struct symbol *sym;
 unsigned char hilo;
 {
-	struct reloc *r;
 
 	if (!pass)
 		return;
@@ -1381,18 +1411,12 @@ unsigned char hilo;
         rr.addr = addr;
         rr.sym = sym;
         rr.hilo = hilo;
-        if (fwrite((char *)&rr, sizeof(rr), 1, relfp) != 1)
+        if (write(relfd, (char *)&rr, sizeof(rr)) != sizeof(rr))
             gripe("cannot write relocation scratch");
         nrel++;
         return;
     }
 
-	if (!tab->head) {
-		tab->tail = tab->head = r;
-	} else {
-		tab->tail->next = r;
-	}
-	tab->tail = r;
 }
 
 /*
@@ -1659,7 +1683,61 @@ segbase()
  *
  * tab = relocation table
  */
-extern FILE *tmpfp;
+static void
+encbump(bump)
+int bump;
+{
+	while (bump >= REL_BUMP_LIM) {
+		outtmp(REL_BUMP_EXT + REL_BUMP_MAX);
+		outtmp(0xff);
+		bump -= REL_BUMP_LIM;
+	}
+	if (bump >= REL_BUMP_EXT) {
+		bump -= REL_BUMP_EXT;
+		outtmp((bump >> 8) + REL_BUMP_EXT);
+		outtmp(bump & 0xff);
+	} else if (bump) {
+		outtmp(bump);
+	}
+}
+
+static void
+encreloc(seg, symidx, hilo)
+int seg;
+int symidx;
+int hilo;
+{
+	int control;
+
+	switch (seg) {
+	case SEG_ABS:
+		outtmp(REL_ABS + hilo);
+		break;
+	case SEG_TEXT:
+		outtmp(REL_TEXT + hilo);
+		break;
+	case SEG_DATA:
+		outtmp(REL_DATA + hilo);
+		break;
+	case SEG_BSS:
+		outtmp(REL_BSS + hilo);
+		break;
+	default:
+		control = symidx + REL_SYM_OFS;
+		if (control < REL_EXT_THR1) {
+			outtmp(((control + REL_SYM_SHIFT) << 2) | hilo);
+		} else if (control < REL_EXT_THR2) {
+			outtmp(REL_SYM_EXT | hilo);
+			outtmp(control - REL_EXT_THR1);
+		} else {
+			control -= REL_EXT_THR2;
+			outtmp(REL_SYM_EXT | hilo);
+			outtmp((control >> 8) + REL_EXT_LONG);
+			outtmp(control);
+		}
+		break;
+	}
+}
 
 /*
  * Walk the scratch file rather than a list, taking the records that
@@ -1680,9 +1758,9 @@ unsigned short base;
 	struct relrec rr;
 	struct relrec *r = &rr;
 
-	fseek(relfp, 0L, SEEK_SET);
+	seek0(relfd);
 	for (i = 0; i < nrel; i++) {
-		if (fread((char *)&rr, sizeof(rr), 1, relfp) != 1)
+		if (read(relfd, (char *)&rr, sizeof(rr)) != sizeof(rr))
 			gripe("cannot read relocation scratch");
 		if (rr.tab != tab)
 			continue;
@@ -1701,21 +1779,21 @@ unsigned short base;
 			printf("bump: %d\n", bump);
 		}
 #endif
-		wsEncBump(tmpfp, bump);
+		encbump(bump);
 
 		if (seg == SEG_UNDEF) {
-			printf("reloc for undef\n");
+			say("reloc for undef\n");
 		} else if (seg >= SEG_TEXT && seg <= SEG_ABS &&
 				   r->sym->index == 0xffff) {
 			/* local symbol - segment-relative relocation */
-			wsEncReloc(tmpfp, seg, 0, r->hilo);
+			encreloc(seg, 0, r->hilo);
 		} else {
 			/* global/extern symbol reference */
-			wsEncReloc(tmpfp, -1, r->sym->index, r->hilo);
+			encreloc(-1, r->sym->index, r->hilo);
 		}
 		last += bump + size;
 	}
-	wsEndReloc(tmpfp);
+	outtmp(0);
 }
 
 /*
@@ -1940,7 +2018,11 @@ struct expval *vp;
 		return;
 	}
 	if (vp->sym && vp->sym->seg != SEG_ABS && (pass == 1)) {
-		printf("sym: %s seg: %s\n", vp->sym->name, segname[vp->sym->seg]);
+		say("sym: ");
+		say(vp->sym->name);
+		say(" seg: ");
+		say(segname[vp->sym->seg]);
+		say("\n");
 		gripe("must be absolute");
 	}
 
@@ -2688,11 +2770,16 @@ assemble()
 						p++;
 					while (*p == ' ' || *p == '\t')
 						p++;
-					printf("%s:%d %s", infile, lineNum, p);
+					say(infile);
+					say(":");
+					sayint(lineNum);
+					say(" ");
+					say((char *)p);
 					exit(1);
 				}
 
-				printf("%s\n", token_buf);
+				say(token_buf);
+				say("\n");
 				gripe("unknown directive");
 				continue;
 			}
@@ -2922,10 +3009,10 @@ assemble()
             lineNum = 0;
 
             io_reset();
-            if (infp == stdin) {
-                infp = inbuffp;
+            if (std_in) {
+                infd = inbuffd;
             }
-			fseek(infp, 0L, SEEK_SET);
+			seek0(infd);
 
 			continue;
 		}

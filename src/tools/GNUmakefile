@@ -55,8 +55,8 @@ wslib.o: wsobj.h
 size.o: wsobj.h
 
 # Link targets
-asz: asz.o asm.o asmz80.o wsobj.o
-	$(CC) $(CFLAGS) -o $@ asz.o asm.o asmz80.o wsobj.o
+asz: asz.o asm.o asmz80.o
+	$(CC) $(CFLAGS) -o $@ asz.o asm.o asmz80.o
 
 #
 # The HOST linker is mxld: "ld" on this machine is the host's own and
@@ -205,7 +205,7 @@ $(LD) -s -o $@ -Ttext=0x100 $(MXDIR)/lib/crt0.o \
 	$(filter-out $(MXLIBDEPS),$^) $(MXLIBS)
 endef
 
-$(MXBUILD)/asz:    $(addprefix $(MXBUILD)/,asz.o asm.o asmz80.o wsobj.o) $(MXLIBDEPS)
+$(MXBUILD)/asz:    $(addprefix $(MXBUILD)/,asz.o asm.o asmz80.o) $(MXLIBDEPS)
 	$(mxlink)
 $(MXBUILD)/ld:   $(addprefix $(MXBUILD)/,ld.o wsobj.o) $(MXLIBDEPS)
 	$(mxlink)
@@ -275,8 +275,8 @@ sizecheck: stage1
 WSLD = ./ld
 LIBCCC = ../ccclib/libccc.a
 
-stage1/asz: stage1/asz.o stage1/asm.o stage1/asmz80.o stage1/wsobj.o $(LIBCCC)
-	$(WSLD) -r -o $@ stage1/asz.o stage1/asm.o stage1/asmz80.o stage1/wsobj.o $(LIBCCC)
+stage1/asz: stage1/asz.o stage1/asm.o stage1/asmz80.o $(LIBCCC)
+	$(WSLD) -r -o $@ stage1/asz.o stage1/asm.o stage1/asmz80.o $(LIBCCC)
 
 stage1/ld: stage1/ld.o stage1/wsobj.o $(LIBCCC)
 	$(WSLD) -r -o $@ stage1/ld.o stage1/wsobj.o $(LIBCCC)
@@ -312,7 +312,7 @@ com-ccc:
 			echo ok; \
 		else echo FAIL; cat $$b.log; exit 1; fi; \
 	done
-	cd $(COMDIR) && $(CCC) -m cpm -S -o asz.com asm.o asmz80.o asz.o wsobj.o \
+	cd $(COMDIR) && $(CCC) -m cpm -S -o asz.com asm.o asmz80.o asz.o \
 		-L$(CPMDIR)/lib -lccc > /dev/null
 	cd $(COMDIR) && $(CCC) -m cpm -S -o ld.com ld.o wsobj.o \
 		-L$(CPMDIR)/lib -lccc > /dev/null

@@ -45,7 +45,7 @@ COMPS = [
      [], ["LIBCCC.A", "LIBCPMP.A"]),
     ("peep", "peep", ["peep.c", "regs.c", "rules.c", "pool.c", "value.c"], [],
      ["LIBCCC.A", "LIBCPM.A"]),
-    ("asz", "tools", ["asm.c", "asmz80.c", "asz.c", "wsobj.c"], [],
+    ("asz", "tools", ["asm.c", "asmz80.c", "asz.c"], [],
      ["LIBCCC.A", "LIBCPM.A"]),
     ("ld", "tools", ["ld.c", "wsobj.c"], [], ["LIBCCC.A", "LIBCPM.A"]),
     ("ccc", "tools", ["ccc.c"], [], ["LIBCCC.A", "LIBCPM.A"]),

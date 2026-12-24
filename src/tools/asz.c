@@ -30,8 +30,21 @@
 #include <unistd.h>
 #include <signal.h>
 #endif
+#include <fcntl.h>
+#include <stdarg.h>
+#ifdef CPM
+extern int bdos(int, int);
+#endif
 
 #include "asm.h"
+
+#ifdef CCC
+/* no stdio to flush on exit */
+void
+_cleanup(void)
+{
+}
+#endif
 
 #ifdef DEBUG
 char verbose;
@@ -45,11 +58,147 @@ char *progname;
 
 int lineNum;
 
-FILE *outfp;
-FILE *tmpfp;
-FILE *relfp;            /* relocation scratch - see add_reloc in asm.c */
-FILE *infp;
-FILE *inbuffp;
+int outfd = -1;
+int tmpfd = -1;
+int relfd = -1;         /* relocation scratch - see add_reloc in asm.c */
+int infd = -1;
+int inbuffd = -1;
+char std_in;
+
+/*
+ * write a whole block to a descriptor
+ */
+void
+wrall(fd, buf, n)
+int fd;
+char *buf;
+int n;
+{
+    int k;
+
+    while (n > 0) {
+        k = write(fd, buf, n);
+        if (k <= 0)
+            return;
+        buf += k;
+        n -= k;
+    }
+}
+
+#ifdef CPM
+#define OUTFD 2
+#else
+#define OUTFD 1
+#endif
+
+void
+say(s)
+char *s;
+{
+    wrall(OUTFD, s, strlen(s));
+}
+
+void
+errs(s)
+char *s;
+{
+    wrall(2, s, strlen(s));
+}
+
+#ifdef CCC
+extern long seekraw(int, unsigned, int);
+#endif
+
+int
+seek0(fd)
+int fd;
+{
+#ifdef CCC
+    return seekraw(fd, 0, 0) < 0 ? -1 : 0;
+#else
+    return lseek(fd, 0L, SEEK_SET) < 0 ? -1 : 0;
+#endif
+}
+
+char *
+putdecw(p, n, w)
+char *p;
+int n;
+int w;
+{
+    char tmp[8];
+    int i = 0;
+
+    do {
+        tmp[i++] = '0' + n % 10;
+        n /= 10;
+    } while (n);
+    while (i < w)
+        tmp[i++] = '0';
+    while (i > 0)
+        *p++ = tmp[--i];
+    *p = 0;
+    return p;
+}
+
+char *
+putdec(p, n)
+char *p;
+int n;
+{
+    return putdecw(p, n, 0);
+}
+
+char *
+puthex(p, n, w)
+char *p;
+unsigned n;
+int w;
+{
+    char tmp[8];
+    int i = 0, d;
+
+    do {
+        d = n & 15;
+        tmp[i++] = d < 10 ? '0' + d : 'a' + d - 10;
+        n >>= 4;
+    } while (n);
+    while (i < w)
+        tmp[i++] = '0';
+    while (i > 0)
+        *p++ = tmp[--i];
+    *p = 0;
+    return p;
+}
+
+void
+sayint(n)
+int n;
+{
+    char b[12];
+    char *p;
+
+    p = putdec(b, n);
+    wrall(OUTFD, b, p - b);
+}
+
+static char outb[128];
+static char tmpb[128];
+static int olen;
+static int tlen;
+
+void
+flushout()
+{
+    if (olen) {
+        wrall(outfd, outb, olen);
+        olen = 0;
+    }
+    if (tlen) {
+        wrall(tmpfd, tmpb, tlen);
+        tlen = 0;
+    }
+}
 
 /*
  * outputs a byte onto output file
@@ -66,7 +215,11 @@ int out;
         printf("outbyte: 0x%x\n", out);
 #endif
 
-    fputc(out, outfp);
+    outb[olen++] = out;
+    if (olen == sizeof(outb)) {
+        wrall(outfd, outb, olen);
+        olen = 0;
+    }
 }
 
 /*
@@ -82,7 +235,11 @@ int tmp;
     if (verbose > 4)
         printf("outtmp: 0x%x\n", tmp);
 #endif
-    fputc(tmp, tmpfp);
+    tmpb[tlen++] = tmp;
+    if (tlen == sizeof(tmpb)) {
+        wrall(tmpfd, tmpb, tlen);
+        tlen = 0;
+    }
 }
 
 /*
@@ -96,7 +253,7 @@ int tmp;
 void
 timeoutHdlr(int sig)
 {
-    fprintf(stderr, "\n\n*** TIMEOUT after 5 seconds ***\n");
+    errs("\n\n*** TIMEOUT after 5 seconds ***\n");
     exit(1);
 }
 #endif
@@ -107,22 +264,24 @@ timeoutHdlr(int sig)
 void
 usage()
 {
-	fprintf(stderr, "usage: %s [-vmn98l] [ -o <objectfile> ] [<sourcefile>]\n", progname);
-	fprintf(stderr, "\t-v\tincrease verbosity\n");
-	fprintf(stderr, "\t-l\twrite a listing (<source>.lst): address, bytes, source, symbols\n");
-	fprintf(stderr, "\t-9\t9 character symbol names (default 15)\n");
-	fprintf(stderr, "\t-8\t8080 mode (no jp->jr relaxation)\n");
-	fprintf(stderr, "\t-n\tno timeout\n");
+	errs("usage: ");
+	errs(progname);
+	errs(" [-vmn98l] [ -o <objectfile> ] [<sourcefile>]\n");
+	errs("\t-v\tincrease verbosity\n");
+	errs("\t-l\twrite a listing (<source>.lst): address, bytes, source, symbols\n");
+	errs("\t-9\t9 character symbol names (default 15)\n");
+	errs("\t-8\t8080 mode (no jp->jr relaxation)\n");
+	errs("\t-n\tno timeout\n");
 	exit(1);
 }
 
 char *infile;
 char *outfile;
-char tmpbuf[256];
+char tmpbuf[128];
 
 #define T_BIAS  0x80
 #define T_EOF   (T_BIAS + 42)
-#define FILEBUFSIZE 512
+#define FILEBUFSIZE 256
 
 unsigned char *lineptr = (unsigned char *)"";
 /*
@@ -147,7 +306,7 @@ unsigned char *lineptr = (unsigned char *)"";
  */
 unsigned char linebuf[512];
 char l_flag;                    /* -l: write a listing file */
-FILE *lstfp;
+int lstfd = -1;
 unsigned char filebuf[FILEBUFSIZE+1];
 unsigned char *limit = 0;
 unsigned char *inptr = 0;
@@ -165,7 +324,22 @@ fillbuf()
     if (saw_eof)
         return 0;
 
-    i = fread(filebuf, 1, FILEBUFSIZE, infp);
+#ifdef CPM
+    if (std_in && pass == 0) {
+        int c;
+
+        i = 0;
+        while (i < FILEBUFSIZE) {
+            c = bdos(1, 0) & 0xff;
+            if (c == 0x1a)
+                break;
+            if (c == '\r')
+                continue;
+            filebuf[i++] = c;
+        }
+    } else
+#endif
+    i = read(infd, (char *)filebuf, FILEBUFSIZE);
     if (i < 0) {
         gripe("io error on read");
     } else if (i == 0) {
@@ -174,8 +348,8 @@ fillbuf()
         inptr = filebuf;
         limit = &filebuf[i];
     }
-    if (pass == 0 && infp == stdin) {
-        fwrite(filebuf, 1, i, inbuffp);
+    if (pass == 0 && std_in) {
+        wrall(inbuffd, (char *)filebuf, i);
     }
     return i;
 }
@@ -451,42 +625,30 @@ char *s;
         if (c == 'x') {
             base = 16;
             s += 2;
-        } else if (c == 'b') {
+            goto digits;
+        }
+        if (c == 'b') {
             base = 2;
             s += 2;
-        } else {
-            /* Leading 0 but not 0x/0b - check for trailing radix or octal */
-            c = s[i-1];
-            if (c == 'h' || c == 'H') {
-                base = 16;
-                s[i-1] = '\0';
-            } else if (c == 'o' || c == 'O') {
-                base = 8;
-                s[i-1] = '\0';
-            } else if (c == 'B') {
-                /* uppercase B only - lowercase b reserved for local labels */
-                base = 2;
-                s[i-1] = '\0';
-            } else {
-                base = 8;
-                s++;
-            }
-        }
-    } else {
-        /* No leading 0 - check for trailing radix marker */
-        c = s[i-1];
-        if (c == 'h' || c == 'H') {
-            base = 16;
-            s[i-1] = '\0';
-        } else if (c == 'o' || c == 'O') {
-            base = 8;
-            s[i-1] = '\0';
-        } else if (c == 'B') {
-            /* uppercase B only - lowercase b reserved for local labels */
-            base = 2;
-            s[i-1] = '\0';
+            goto digits;
         }
     }
+    c = s[i-1];
+    if (c == 'h' || c == 'H') {
+        base = 16;
+        s[i-1] = '\0';
+    } else if (c == 'o' || c == 'O') {
+        base = 8;
+        s[i-1] = '\0';
+    } else if (c == 'B') {
+        /* uppercase B only - lowercase b reserved for local labels */
+        base = 2;
+        s[i-1] = '\0';
+    } else if (*s == '0') {
+        base = 8;
+        s++;
+    }
+digits:
 
     while (*s) {
         int d;
@@ -512,8 +674,13 @@ void
 gripe(msg)
 char *msg;
 {
-	printf("%s:%d %s\n%s",
-        infile, lineNum, msg, linebuf);
+	say(infile);
+	say(":");
+	sayint(lineNum);
+	say(" ");
+	say(msg);
+	say("\n");
+	say((char *)linebuf);
 	exit(1);
 }
 
@@ -522,9 +689,28 @@ gripe2(msg, arg)
 char *msg;
 char *arg;
 {
-	printf("%s:%d %s%s\n%s",
-        infile, lineNum, msg, arg, linebuf);
+	say(infile);
+	say(":");
+	sayint(lineNum);
+	say(" ");
+	say(msg);
+	say(arg);
+	say("\n");
+	say((char *)linebuf);
 	exit(1);
+}
+
+static int
+mktmp(name)
+char *name;
+{
+    int fd;
+
+    fd = creat(name, 0666);
+    if (fd < 0)
+        return -1;
+    close(fd);
+    return open(name, O_RDWR);
 }
 
 int
@@ -600,9 +786,11 @@ char **argv;
 #endif
 
     if (infile) {
-        infp = fopen(infile, "rb");
-		if (infp == NULL) {
-            printf("cannot open source file %s\n", infile);
+        infd = open(infile, O_RDONLY);
+		if (infd < 0) {
+            say("cannot open source file ");
+            say(infile);
+            say("\n");
             exit(1);
         }
         if (!outfile) {
@@ -621,24 +809,30 @@ char **argv;
             if (!s)
                 s = &lst[strlen(lst)];
             strcpy(s, ".lst");
-            lstfp = fopen(lst, "w");
-            if (lstfp == NULL) {
-                printf("cannot open listing file %s\n", lst);
+            lstfd = creat(lst, 0666);
+            if (lstfd < 0) {
+                say("cannot open listing file ");
+                say(lst);
+                say("\n");
                 exit(1);
             }
         }
     } else {
         /* no filename specified - use stdin */
-        infp = stdin;
+        std_in = 1;
+        infd = 0;
         if (!outfile)
             outfile = "a.out";
 #ifdef CPM
-        sprintf(tmpbuf, "ASZ$$$I.TMP");
+        strcpy(tmpbuf, "ASZ$$$I.TMP");
 #else
-        sprintf(tmpbuf, "/tmp/atmi%d", getpid());
+        strcpy(tmpbuf, "/tmp/atmi");
+        putdec(tmpbuf + 10, getpid());
 #endif
-        if ((inbuffp = fopen(tmpbuf, "w+b")) == NULL) {
-            printf("cannot open tmp input buffer file %s\n", tmpbuf);
+        if ((inbuffd = mktmp(tmpbuf)) < 0) {
+            say("cannot open tmp input buffer file ");
+            say(tmpbuf);
+            say("\n");
             exit(1);
         }
 #ifndef CPM
@@ -648,7 +842,7 @@ char **argv;
 
 
 #ifdef linux
-    if (infp != stdin && !n_flag) {
+    if (!std_in && !n_flag) {
 	    /* Set up timeout handler to catch infinite loops */
 	    signal(SIGALRM, timeoutHdlr);
 	    alarm(5);  /* 5 second timeout */
@@ -656,12 +850,15 @@ char **argv;
 #endif
 
 #ifdef CPM
-	sprintf(tmpbuf, "ASZ$$$M.TMP");
+	strcpy(tmpbuf, "ASZ$$$M.TMP");
 #else
-	sprintf(tmpbuf, "/tmp/atm%d", getpid());
+	strcpy(tmpbuf, "/tmp/atm");
+	putdec(tmpbuf + 9, getpid());
 #endif
-    if ((tmpfp = fopen(tmpbuf, "w+b")) == NULL) {
-        printf("cannot open tmp file %s\n", tmpbuf);
+    if ((tmpfd = mktmp(tmpbuf)) < 0) {
+        say("cannot open tmp file ");
+        say(tmpbuf);
+        say("\n");
         exit(1);
     }
 #ifndef CPM
@@ -669,42 +866,49 @@ char **argv;
 #endif
 
 #ifdef CPM
-    sprintf(tmpbuf, "ASZ$$$R.TMP");
+    strcpy(tmpbuf, "ASZ$$$R.TMP");
 #else
-    sprintf(tmpbuf, "/tmp/arl%d", getpid());
+    strcpy(tmpbuf, "/tmp/arl");
+    putdec(tmpbuf + 9, getpid());
 #endif
-    if ((relfp = fopen(tmpbuf, "w+b")) == NULL) {
-        printf("cannot open tmp file %s\n", tmpbuf);
+    if ((relfd = mktmp(tmpbuf)) < 0) {
+        say("cannot open tmp file ");
+        say(tmpbuf);
+        say("\n");
         exit(1);
     }
 #ifndef CPM
     unlink(tmpbuf);
 #endif
 
-    if ((outfp = fopen(outfile, "wb")) == NULL) {
-        printf("cannot create output file %s\n", outfile);
+    if ((outfd = creat(outfile, 0666)) < 0) {
+        say("cannot create output file ");
+        say(outfile);
+        say("\n");
         exit(1);
     }
 
     assemble();
 
-    fseek(tmpfp, 0L, SEEK_SET);
+    flushout();
+    seek0(tmpfd);
     do {
-        i = fread(tmpbuf, 1, sizeof(tmpbuf), tmpfp);
+        i = read(tmpfd, tmpbuf, sizeof(tmpbuf));
         if (i < 0) {
             perror("cannot read tmp file");
             exit(1);
         }
-        if (i > 0 && fwrite(tmpbuf, 1, i, outfp) != i) {
+        if (i > 0 && write(outfd, tmpbuf, i) != i) {
             perror("cannot write object file");
             exit(1);
         }
     } while (i == sizeof(tmpbuf));
-    fclose(outfp);
-    if (infp != stdin)
-        fclose(infp);
-    fclose(tmpfp);
-    fclose(relfp);
+    close(outfd);
+    close(infd);
+    close(tmpfd);
+    close(relfd);
+    if (lstfd >= 0)
+        close(lstfd);
     return 0;
 }
 

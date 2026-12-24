@@ -111,6 +111,14 @@ char peek();
 char get_next();
 void outbyte(int);
 void outtmp(int);
+void wrall(int, char *, int);
+void say(char *);
+void errs(char *);
+void sayint(int);
+char *putdec(char *, int);
+char *putdecw(char *, int, int);
+char *puthex(char *, unsigned, int);
+int seek0(int);
 
 #endif
 
