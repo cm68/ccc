@@ -247,3 +247,30 @@ shared the comparison-flag mapping, compacted `baseop`, `reduced`,
 decode fields in the matcher, and folded repeated `label`/`assign` cases.
 Diagnostics and stack frames were reduced where measured, and only changes
 that reduced the linked target image were retained.
+
+## Peephole optimizer optimization pass
+
+After a peep-only size pass on branch `smaller`, keeping every compiler
+source's peephole `.p` output, diagnostics, exit status, and `-v` report
+byte-identical to the pre-change peep, with the runtime suite at 114/114,
+target peep outputs matching on all 59 sources, the peep self-host source
+agreement gate passing, and the CP/M image building:
+
+| Metric | Baseline | Current | Change vs baseline |
+|--------|---------:|--------:|-------------------:|
+| peep static image | 49,291 | 35,202 | -14,089 (-28.6%) |
+| peep text | 34,262 | 30,207 | -4,055 |
+| peep data | 15,029 | 4,995 | -10,034 |
+| worst peep dynamic (`pass2/lower.c`) | 7,812 | 5,855 | -1,957 |
+| worst peep stack | 1,112 | 1,082 | -30 |
+| worst peep gap | 8,148 | 24,194 | +16,046 |
+| worst peep peak (image + dynamic) | 57,103 | 41,057 | -16,046 |
+
+The pass removed disabled draft rules and their helpers, shrank the literal
+pool table from ten bytes an entry to five with the offset reused as the
+survivor map and the length removed, moved ids past 256 into on-demand
+overflow chunks, shared repeated rule/key strings across modules, and
+replaced stdio input/output and formatting with small raw-descriptor I/O and
+local formatters (with an empty exit cleanup hook). It also compacted shared
+mnemonic predicates, merged small rule helpers, trimmed value-state tables,
+and kept only changes that reduced the linked target image.
