@@ -8,6 +8,8 @@ assembler, the linker and the driver are rebuilt by the images they produce.
 The tree is spare on purpose. There is one compiler source, three ways to
 build it, one runtime per target, and a small object toolchain. Everything
 that is not needed for those is either documentation, a test, or in `attic/`.
+The size and memory budget is measured and tracked in
+[`BASELINE.md`](BASELINE.md).
 
 ## The pipeline
 
@@ -119,16 +121,42 @@ and `7:FILE`. The user number is global BDOS state re-applied per file call;
 `libcpm` keeps the user with each open file. See
 [`src/libcpm/README`](src/libcpm/README).
 
-The pass and tool sizes at 62K are:
+The current CP/M image sizes are:
 
 ```
-cpp.com   48,008      c0.com   48,779      c1.com   57,893
-peep.com  37,837      asz.com  39,391      ld.com   36,321
-ccc.com   34,145
+cpp.com   45,809      c0.com   46,105      c1.com   55,563
+peep.com  38,658      asz.com  34,501      ld.com   30,113
+ccc.com   33,827
 ```
 
 `c1` is the tight one: its rule table is the compact form, and the CP/M
 build sizes its ledgers for the image rather than for a convenient host.
+CP/M 2.2 is not supported: it lacks last-record byte counts and BDOS 47
+chaining, and its 56K-class TPA is below the measured self-host requirement
+(`c0` and `c1` already fail on their worst-case sources).
+
+## Code size and memory baseline
+
+The compiler is kept under a static-image and self-host memory budget as well
+as a correctness gate. [`BASELINE.md`](BASELINE.md) records the original
+measurements, each optimization pass, and the cumulative comparison. Across
+the four passes and the assembler and linker, the six target images fell from
+273,591 to 228,432 bytes (-45,159, -16.5%), and the worst-case pass footprints
+fell from 238,249 to 205,779 bytes (-13.6%). Every measured reduction kept the
+affected pass or tool's output and diagnostics byte-identical.
+
+| Target | Baseline image | Current | Change |
+|--------|---------------:|--------:|-------:|
+| `pass0` | 49,946 | 43,267 | -6,679 (-13.4%) |
+| `c0` | 47,875 | 43,785 | -4,090 (-8.5%) |
+| `c1` | 57,298 | 52,606 | -4,692 (-8.2%) |
+| `peep` | 49,291 | 35,202 | -14,089 (-28.6%) |
+| `asz` | 36,380 | 27,117 | -9,263 (-25.5%) |
+| `ld` | 32,801 | 26,455 | -6,346 (-19.3%) |
+
+The CP/M tool images also shrank: `asz.com` from 38,450 to 34,501 bytes and
+`ld.com` from 35,726 to 30,113 bytes. The 62K CP/M 3 TPA remains the
+self-host floor.
 
 ## Ancillary tools
 
@@ -635,6 +663,8 @@ make test                       # host tools and parser smoke tests
 make -C tests/run               # runtime correctness: native vs ccc
 make prodtest                   # production coverage; needs tests/sim
 make regression                 # cpp byte-exact baseline
+make footprint                  # pass memory floor + host/native parity
+make selfhost                   # cross-target self-host check (mx + cpm)
 make valgrind                   # optional, needs valgrind
 
 make -C src/cpm3                # build the in-tree CP/M 3 simulator
@@ -695,6 +725,7 @@ attic              obsolete code, kept for reference
 
 | Document | Covers |
 |----------|--------|
+| [`BASELINE.md`](BASELINE.md) | measured pass/tool image sizes, dynamic memory, and optimization results |
 | [`src/HLARG.md`](src/HLARG.md) | first argument in `HL`, the `fent*w`/`fex*w` helpers, `trampde` |
 | [`src/LONGREGS.md`](src/LONGREGS.md) | `HL':HL` and `DE':DE`, the `q*` helpers, why the old long marshalling went |
 | [`src/pass2/STACK.md`](src/pass2/STACK.md) | frame layout, prologue/epilogue tables, register variables |

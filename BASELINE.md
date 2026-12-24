@@ -3,6 +3,9 @@
 Measured on 2026-12-22 from branch `smaller` at commit `fc8dd97`, using the
 native Micronix compiler passes built by the ccc tree (`destmicronix/libexec/`)
 and the Micronix user-mode simulator (`tests/sim`) with `-S` process accounting.
+The optimization passes below were completed on branch `smaller` through
+commit `92d4cbd`; the cumulative comparison at the end records every final
+delta against this baseline.
 
 ## Method
 
@@ -328,3 +331,47 @@ normal and extended symbol relocations, unified the three pass-2 section-copy
 paths, removed the per-object bss size scratch array, compacted archive index
 reads and several small helpers, replaced repeated usage strings with a table,
 and kept only changes that reduced the linked target image.
+
+## Cumulative comparison with baseline
+
+Final static-image, text, and data changes across all measured targets:
+
+| Target | Baseline image | Current image | Image change | Text change | Data change |
+|--------|---------------:|--------------:|-------------:|------------:|------------:|
+| `pass0` | 49,946 | 43,267 | -6,679 (-13.4%) | -6,848 | +169 |
+| `c0` | 47,875 | 43,785 | -4,090 (-8.5%) | -3,926 | -164 |
+| `c1` | 57,298 | 52,606 | -4,692 (-8.2%) | -1,675 | -3,017 |
+| `peep` | 49,291 | 35,202 | -14,089 (-28.6%) | -4,055 | -10,034 |
+| `asz` | 36,380 | 27,117 | -9,263 (-25.5%) | -6,592 | -2,671 |
+| `ld` | 32,801 | 26,455 | -6,346 (-19.3%) | -4,414 | -1,932 |
+| **Six-image total** | **273,591** | **228,432** | **-45,159 (-16.5%)** | **-27,510** | **-17,649** |
+
+The four compiler passes' worst-case dynamic footprints and peaks:
+
+| Pass | Dynamic baseline | Dynamic current | Dynamic change | Peak baseline | Peak current | Peak change |
+|------|-----------------:|----------------:|---------------:|--------------:|-------------:|------------:|
+| `pass0` | 11,205 | 10,698 | -507 | 61,151 | 53,965 | -7,186 |
+| `c0` | 11,913 | 11,491 | -422 | 59,788 | 55,276 | -4,512 |
+| `c1` | 2,909 | 2,875 | -34 | 60,207 | 55,481 | -4,726 |
+| `peep` | 7,812 | 5,855 | -1,957 | 57,103 | 41,057 | -16,046 |
+| **Total** | **33,839** | **30,919** | **-2,920 (-8.6%)** | **238,249** | **205,779** | **-32,470 (-13.6%)** |
+
+The maximum single-pass peak fell from 61,151 bytes (`pass0` on
+`rewrite.c`) to 55,481 bytes (`c1` on `fold.c`), and the tightest remaining
+gap rose from 4,042 to 9,762 bytes.
+
+Supplementary tool images:
+
+| Target | Baseline | Current | Change |
+|--------|---------:|--------:|-------:|
+| CP/M `asz.com` | 38,450 | 34,501 | -3,949 (-10.3%) |
+| CP/M `ld.com` | 35,726 | 30,113 | -5,613 (-15.7%) |
+| Host `asz` | 80,948 | 78,544 | -2,404 (-3.0%) |
+
+Current CP/M distribution image sizes after the pass are: `cpp.com` 45,809;
+`c0.com` 46,105; `c1.com` 55,563; `peep.com` 38,658; `asz.com` 34,501;
+`ld.com` 30,113; `ccc.com` 33,827 bytes. The 62K CP/M 3 TPA remains the
+validated self-host floor. At the 56K-class CP/M 2.2 TPA (`-t 0xe406`),
+`c0` already fails on `pass2/lower.c` and `c1` fails on `pass1/fold.c`;
+CP/M 2.2 also lacks the exact last-record byte counts and BDOS 47 chaining
+the binary intermediates and driver rely on.
