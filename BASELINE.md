@@ -274,3 +274,30 @@ replaced stdio input/output and formatting with small raw-descriptor I/O and
 local formatters (with an empty exit cleanup hook). It also compacted shared
 mnemonic predicates, merged small rule helpers, trimmed value-state tables,
 and kept only changes that reduced the linked target image.
+
+## Assembler optimization pass
+
+After an asz-only size pass on branch `smaller`, keeping every assembly input's
+`.o` bytes, `-l` listing, stdout/stderr diagnostics, exit status, stdin mode and
+argument handling byte-identical to the pre-change assembler, with the runtime
+suite at 114/114, target Micronix asz outputs matching on all 59 sources, and
+the CP/M binary building and agreeing with the host on object and listing
+output:
+
+| Metric | Baseline | Current | Change vs baseline |
+|--------|---------:|--------:|-------------------:|
+| asz static image | 36,380 | 27,117 | -9,263 (-25.5%) |
+| asz text | 27,589 | 20,997 | -6,592 |
+| asz data | 8,791 | 6,120 | -2,671 |
+| CP/M `asz.com` (supplementary) | 38,450 | 34,501 | -3,949 (-10.3%) |
+| host `asz` (supplementary) | 80,948 | 78,544 | -2,404 (-3.0%) |
+
+The assembler replaced stdio input/output, listing formatting and temporary
+handling with buffered raw-descriptor I/O and compact local number formatters,
+with an empty exit cleanup hook, and no longer links the shared `wsobj.o` into
+`asz` (the relocation encoder was folded into `asm.c` while leaving `ld` and
+`nm` untouched). It also compressed the Z80 instruction and operand tables,
+packed mnemonic data, trimmed the jump-relaxation tables and arenas, reused
+local-label state across passes, shared repeated formatting/error helpers, and
+removed dead reset/clearing code and long-arithmetic library calls where
+measured; every measured change that regressed the linked image was reverted.

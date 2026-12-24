@@ -530,8 +530,7 @@ list_line()
 
 	if (!l_flag || pass != 1)
 		return;
-	if (lst_live && lstfd >= 0 &&
-	    lst_text[0] != 0 && lst_text[0] != '\n') {
+	if (lst_live && lst_text[0] != 0 && lst_text[0] != '\n') {
 		register unsigned char *bp = lst_bytes;
 		char *q = lst_linebuf;
 
@@ -590,7 +589,7 @@ list_symbols()
 	struct symbol *sym;
 	char *q;
 
-	if (!l_flag || lstfd < 0)
+	if (!l_flag)
 		return;
 	list_line();		/* the final line's record */
 	wrall(lstfd, "\nsymbols:\n", 10);
@@ -1053,9 +1052,12 @@ get_token()
             /* c is already '\'' */
         } else {
             /* character literal 'X' */
-            token_val = nextchar();
-            if (token_val == '\\') {
-                token_val = escape();
+            {
+                unsigned char v = nextchar();
+
+                if (v == '\\')
+                    v = escape();
+                token_val = v;
             }
             if (nextchar() != '\'') {
                 gripe("unterminated char literal");
@@ -1234,42 +1236,40 @@ int visible;
 		}
 	}
 
-	if ((sym->seg != SEG_UNDEF) && (seg == SEG_UNDEF)) {
-		/* Symbol already defined, just marking visible - preserve value */
-		if (visible) sym->index = 0;
-		return sym;
+	if (sym->seg != SEG_UNDEF) {
+		if (seg == SEG_UNDEF) {
+			/* Symbol already defined, just marking visible - preserve value */
+			if (visible) sym->index = 0;
+			return sym;
+		}
+		/*
+		 * update the symbol
+		 */
+		if (sym->seg != seg) {
+			say("pass: ");
+			sayint(pass);
+			say(" from: ");
+			say(segname[sym->seg]);
+			say(" to: ");
+			say(segname[seg]);
+			say("\n");
+			gripe2("segment for symbol changed", name);
+		}
+		/*
+		 * Two labels of one name.  It used to take the second quietly,
+		 * which put both at one address - and the compiler now generates
+		 * names, so the odd collision is not something a person wrote and
+		 * can see.  A static in f() is _f2; a global that happens to be
+		 * called f2 is the same symbol, and only this notices.
+		 *
+		 * On value, not merely on being defined twice: the second pass walks the
+		 * same labels again and assigns them the same addresses, which is
+		 * not a redefinition.  A second label in the same place with a
+		 * different value is.
+		 */
+		if ((sym->value != value) && (pass == 0))
+			gripe2("symbol defined twice", name);
 	}
-
-	/*
-	 * update the symbol
-	 */
-    if ((sym->seg != SEG_UNDEF) &&
-        (sym->seg != seg)) {
-		say("pass: ");
-		sayint(pass);
-		say(" from: ");
-		say(segname[sym->seg]);
-		say(" to: ");
-		say(segname[seg]);
-		say("\n");
-        gripe2("segment for symbol changed", name);
-    }
-    /*
-     * Two labels of one name.  It used to take the second quietly,
-     * which put both at one address - and the compiler now generates
-     * names, so the odd collision is not something a person wrote and
-     * can see.  A static in f() is _f2; a global that happens to be
-     * called f2 is the same symbol, and only this notices.
-     *
-     * On value, not merely on being defined twice: the second pass walks the
-     * same labels again and assigns them the same addresses, which is
-     * not a redefinition.  A second label in the same place with a
-     * different value is.
-     */
-    if ((sym->seg != SEG_UNDEF) && (sym->seg == seg) &&
-        (sym->value != value) && (pass == 0)) {
-        gripe2("symbol defined twice", name);
-    }
 	sym->seg = seg;
 	sym->value = value;
     if (visible) sym->index = 0;
@@ -1289,7 +1289,7 @@ struct symbol *sym;
 unsigned char hilo;
 {
 
-	if (!pass)
+	if (!pass || sym->seg == SEG_ABS || sym->seg == SEG_UNDEF)
 		return;
 
 #ifdef DEBUG
@@ -1298,12 +1298,6 @@ unsigned char hilo;
             tab->segment, addr, sym ? sym->name : "nosym",
             hilo == RELOC_HI ? "hi" : hilo == RELOC_LO ? "lo" : "word");
 #endif
-
-    if (sym->seg == SEG_ABS)
-        return;
-
-    if (sym->seg == SEG_UNDEF)
-        return;
 
     {
         struct relrec rr;
@@ -1315,7 +1309,6 @@ unsigned char hilo;
         if (write(relfd, (char *)&rr, sizeof(rr)) != sizeof(rr))
             gripe("cannot write relocation scratch");
         nrel++;
-        return;
     }
 
 }
@@ -2143,7 +2136,7 @@ parse_sign()
 	return sign;
 }
 
-static unsigned long
+static unsigned int
 abs_term(nameerr, othererr)
 char *nameerr;
 char *othererr;
@@ -2359,7 +2352,7 @@ have_token:
     } else if (cur_token == '-') {
 		get_token();
 		if (cur_token == T_NUM) {
-			vp->num.w = -token_val;
+			vp->num.w = -(unsigned)token_val;
 		} else if (cur_token == '$') {
 			vp->num.w = -insn_address;
 			used_dollar = 1;
@@ -2580,7 +2573,7 @@ assemble()
 					if (cur_token != T_NUM)
 						gripe("expected number");
 					if (as)
-						as->abi = token_val & 3;
+						as->abi = token_val;
 					consume();
 					continue;
 				}
@@ -2874,7 +2867,8 @@ assemble()
             lineNum = 0;
 
             saw_eof = 0;
-            lineptr = (unsigned char *)"";
+            lineptr = linebuf;
+            linebuf[0] = 0;
             inptr = 0;
             limit = 0;
             if (std_in) {

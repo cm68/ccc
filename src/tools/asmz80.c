@@ -308,6 +308,8 @@ struct expval *disp;
 	need(',');
 
 	reg = operand(&value);
+	arg_reg = tok2reg(arg);
+	reg_reg = tok2reg(reg);
 
 	if (arg >= T_IXH && arg <= T_IY_D) {
 		if (arg <= T_IX_D) {
@@ -336,7 +338,7 @@ struct expval *disp;
 		}
 		if (reg == T_IX_D || reg == T_IY_D) {
             disp_ptr = &value;
-		} else if (tok2reg(arg) == 4 || tok2reg(arg) == 5)
+		} else if (arg_reg == 4 || arg_reg == 5)
             /* lose on ld [hl], ix[hl] */
 			return 1;
 	}
@@ -346,10 +348,6 @@ struct expval *disp;
 	 */
 	if (arg == T_HL_I && reg == T_HL_I)
 		return 1;
-
-	/* Convert tokens to register numbers for opcode calculation */
-	arg_reg = tok2reg(arg);
-	reg_reg = tok2reg(reg);
 
 	if (arg_reg <= 7 && reg_reg <= 7) {
 		/* reg8->reg8 */

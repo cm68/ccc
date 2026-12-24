@@ -120,14 +120,14 @@ char *arg;
 extern long seekraw(int, unsigned, int);
 #endif
 
-int
+void
 seek0(fd)
 int fd;
 {
 #ifdef CCC
-    return seekraw(fd, 0, 0) < 0 ? -1 : 0;
+    seekraw(fd, 0, 0);
 #else
-    return lseek(fd, 0L, SEEK_SET) < 0 ? -1 : 0;
+    lseek(fd, 0L, SEEK_SET);
 #endif
 }
 
@@ -296,7 +296,7 @@ char tmpbuf[128];
 #define T_EOF   (T_BIAS + 42)
 #define FILEBUFSIZE 256
 
-unsigned char *lineptr = (unsigned char *)"";
+
 /*
  * Long enough for the longest data line the compiler emits: the
  * string pool writes whole pooled literals as one .db, and rewrite.c
@@ -318,6 +318,7 @@ unsigned char *lineptr = (unsigned char *)"";
  * can grow; 512 is most of twice the largest ever seen.
  */
 unsigned char linebuf[512];
+unsigned char *lineptr = linebuf;
 char l_flag;                    /* -l: write a listing file */
 int lstfd = -1;
 unsigned char filebuf[FILEBUFSIZE+1];
@@ -671,15 +672,13 @@ digits:
 /*
  * prints out an error message and exits
  */
+void gripe2(char *, char *);
+
 void
 gripe(msg)
 char *msg;
 {
-	saywhere();
-	say(msg);
-	say("\n");
-	say((char *)linebuf);
-	exit(1);
+	gripe2(msg, "");
 }
 
 void

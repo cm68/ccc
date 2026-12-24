@@ -119,7 +119,7 @@ void saywhere(void);
 char *putdec(char *, int);
 char *putdecw(char *, int, int);
 char *puthex(char *, unsigned, int);
-int seek0(int);
+void seek0(int);
 
 #endif
 
