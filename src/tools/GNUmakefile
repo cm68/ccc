@@ -63,8 +63,8 @@ asz: asz.o asm.o asmz80.o
 # this is not it.  The micronix-hosted build below stays ld, because
 # there it IS the system's linker - see MXLIBTOOLS.
 #
-mxld: ld.o wsobj.o
-	$(CC) $(CFLAGS) -o $@ ld.o wsobj.o
+mxld: ld.o
+	$(CC) $(CFLAGS) -o $@ ld.o
 
 mxnm: nm.o wsobj.o
 	$(CC) $(CFLAGS) -o $@ nm.o wsobj.o
@@ -207,7 +207,7 @@ endef
 
 $(MXBUILD)/asz:    $(addprefix $(MXBUILD)/,asz.o asm.o asmz80.o) $(MXLIBDEPS)
 	$(mxlink)
-$(MXBUILD)/ld:   $(addprefix $(MXBUILD)/,ld.o wsobj.o) $(MXLIBDEPS)
+$(MXBUILD)/ld:   $(addprefix $(MXBUILD)/,ld.o) $(MXLIBDEPS)
 	$(mxlink)
 $(MXBUILD)/nm:   $(addprefix $(MXBUILD)/,nm.o wsobj.o) $(MXLIBDEPS)
 	$(mxlink)
@@ -278,8 +278,8 @@ LIBCCC = ../ccclib/libccc.a
 stage1/asz: stage1/asz.o stage1/asm.o stage1/asmz80.o $(LIBCCC)
 	$(WSLD) -r -o $@ stage1/asz.o stage1/asm.o stage1/asmz80.o $(LIBCCC)
 
-stage1/ld: stage1/ld.o stage1/wsobj.o $(LIBCCC)
-	$(WSLD) -r -o $@ stage1/ld.o stage1/wsobj.o $(LIBCCC)
+stage1/ld: stage1/ld.o $(LIBCCC)
+	$(WSLD) -r -o $@ stage1/ld.o $(LIBCCC)
 
 stage1/nm: stage1/nm.o stage1/wsobj.o $(LIBCCC)
 	$(WSLD) -r -o $@ stage1/nm.o stage1/wsobj.o $(LIBCCC)
@@ -314,7 +314,7 @@ com-ccc:
 	done
 	cd $(COMDIR) && $(CCC) -m cpm -S -o asz.com asm.o asmz80.o asz.o \
 		-L$(CPMDIR)/lib -lccc > /dev/null
-	cd $(COMDIR) && $(CCC) -m cpm -S -o ld.com ld.o wsobj.o \
+	cd $(COMDIR) && $(CCC) -m cpm -S -o ld.com ld.o \
 		-L$(CPMDIR)/lib -lccc > /dev/null
 	cd $(COMDIR) && $(CCC) -m cpm -O -c -DCCC -DCPM -i$(CPMDIR)/include \
 		-I.. -I../../include ../ccc.c -o ccc.o

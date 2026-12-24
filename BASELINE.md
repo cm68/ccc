@@ -301,3 +301,30 @@ packed mnemonic data, trimmed the jump-relaxation tables and arenas, reused
 local-label state across passes, shared repeated formatting/error helpers, and
 removed dead reset/clearing code and long-arithmetic library calls where
 measured; every measured change that regressed the linked image was reverted.
+
+## Linker optimization pass
+
+After an ld-only size pass on branch `smaller`, keeping all 27 host
+linker cases (`.o`/image/relocatable/raw outputs, `-V`/`-v` diagnostics,
+stdout/stderr and exit status) byte-identical, with the runtime suite at
+114/114, target Micronix ld output matching the pre-change target on
+representative link/relocatable/strip/map/A-image cases, and the CP/M binary
+building and producing the same object as before:
+
+| Metric | Baseline | Current | Change vs baseline |
+|--------|---------:|--------:|-------------------:|
+| ld static image | 32,801 | 26,455 | -6,346 (-19.3%) |
+| ld text | 26,610 | 22,196 | -4,414 |
+| ld data | 6,191 | 4,259 | -1,932 |
+| CP/M `ld.com` (supplementary) | 35,726 | 30,113 | -5,613 (-15.7%) |
+
+The linker replaced stdio input/output and formatted output with a small
+buffered raw-descriptor file layer and local formatter (with an empty exit
+cleanup hook), and no longer links `wsobj.o` (the relocation writer was folded
+into `ld.c`, leaving `wsobj.c` for `nm`). It also removed dead non-HiTech
+functions and the unused relocation-value helper, merged the common object
+parsing/symbol-reading paths between ordinary and archive members, unified
+normal and extended symbol relocations, unified the three pass-2 section-copy
+paths, removed the per-object bss size scratch array, compacted archive index
+reads and several small helpers, replaced repeated usage strings with a table,
+and kept only changes that reduced the linked target image.

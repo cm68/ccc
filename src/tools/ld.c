@@ -5,10 +5,9 @@
  * Pass 1: assign addresses, resolve symbols
  * Pass 2: write output with relocations applied
  */
-#include <stdio.h>
+#include <stdarg.h>
 
 #ifdef linux
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -54,6 +53,19 @@ extern int close(int);
 extern int close(unsigned char);
 #endif
 extern int unlink(char *);
+extern int read(int, char *, int);
+extern int write(int, char *, int);
+extern int getpid(void);
+extern long lseek(unsigned char, long, int);
+extern long seekraw(int, unsigned, int);
+#endif
+
+#ifdef CCC
+/* no stdio to flush on exit */
+void
+_cleanup(void)
+{
+}
 #endif
 
 #include <obj.h>
@@ -65,10 +77,497 @@ extern int unlink(char *);
  * segment names and the relocation writer, both in wsobj.c
  */
 #include <fcntl.h>
-extern char *wsSegNames[];
-extern void wsEncBump();
-extern void wsEncReloc();
-extern void wsEndReloc();
+/*
+ * A small buffered file layer over raw descriptors.  ld used stdio
+ * only for sequential object reads, seeks, and output; this keeps the
+ * same handle-driven shape without dragging in the whole stdio library.
+ */
+#define LBUFSZ 256
+struct lfile {
+    int fd;
+    long pos;                   /* logical position of next byte */
+    int ri, rn;                 /* read buffer index and valid bytes */
+    int wn;                     /* pending write bytes in buf */
+    char *buf;
+    struct lfile *next;
+};
+typedef struct lfile FILE;
+
+#ifndef EOF
+#define EOF (-1)
+#endif
+#ifndef NULL
+#define NULL ((void *)0)
+#endif
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+
+static void
+wrall(fd, buf, n)
+int fd;
+char *buf;
+int n;
+{
+    int k;
+
+    while (n > 0) {
+        k = write(fd, buf, n);
+        if (k <= 0)
+            return;
+        buf += k;
+        n -= k;
+    }
+}
+
+static long
+fdseek(fd, pos)
+int fd;
+long pos;
+{
+#ifdef CPM
+    return lseek((unsigned char)fd, pos, 0);
+#else
+#ifdef CCC
+    if (pos >> 9) {
+        if (seekraw(fd, (unsigned)(pos >> 9), 3) < 0)
+            return -1;
+        if ((int)pos & 511)
+            if (seekraw(fd, (unsigned)pos & 511, 1) < 0)
+                return -1;
+    } else if (seekraw(fd, (unsigned)pos, 0) < 0)
+        return -1;
+    return pos;
+#else
+    return lseek((unsigned char)fd, pos, 0);
+#endif
+#endif
+}
+
+static char *
+emitp(dst, fd, s, n)
+char *dst;
+int fd;
+char *s;
+int n;
+{
+    if (dst) {
+        while (n--)
+            *dst++ = *s++;
+        return dst;
+    }
+    wrall(fd, s, n);
+    return 0;
+}
+
+static char dig[] = "0123456789abcdef";
+
+static char *
+putdec(p, u)
+char *p;
+unsigned int u;
+{
+    char rev[8];
+    int n = 0, i;
+
+    do {
+        rev[n++] = dig[u % 10];
+        u /= 10;
+    } while (u);
+    for (i = n; i > 0; )
+        *p++ = rev[--i];
+    return p;
+}
+
+static char *
+puthex(p, u, w)
+char *p;
+unsigned long u;
+int w;
+{
+    char rev[12];
+    int n = 0, i;
+
+    do {
+        rev[n++] = dig[u & 15];
+        u >>= 4;
+    } while (u);
+    while (n < w)
+        rev[n++] = '0';
+    for (i = n; i > 0; )
+        *p++ = rev[--i];
+    return p;
+}
+
+static void
+vfmt(dst, fd, fmt, ap)
+char *dst;
+int fd;
+char *fmt;
+va_list ap;
+{
+    char *p = dst;
+    char *s;
+    char tmp[16];
+    char ch;
+    int i, n, w, left, zero;
+
+    while (*fmt) {
+        if (*fmt != '%') {
+            s = fmt;
+            while (*fmt && *fmt != '%')
+                fmt++;
+            p = emitp(p, fd, s, fmt - s);
+            continue;
+        }
+        fmt++;
+        left = zero = 0;
+        w = 0;
+        if (*fmt == '-') {
+            left = 1;
+            fmt++;
+        }
+        if (*fmt == '0') {
+            zero = 1;
+            fmt++;
+        }
+        while (*fmt >= '0' && *fmt <= '9') {
+            w = w * 10 + *fmt++ - '0';
+        }
+        switch (*fmt++) {
+        case 's':
+            s = va_arg(ap, char *);
+            n = strlen(s);
+            if (!left && n < w)
+                p = emitp(p, fd, "                    ", w - n);
+            p = emitp(p, fd, s, n);
+            if (left && n < w)
+                p = emitp(p, fd, "                    ", w - n);
+            break;
+        case 'c':
+            ch = (char)va_arg(ap, int);
+            p = emitp(p, fd, &ch, 1);
+            break;
+        case 'd':
+            i = va_arg(ap, int);
+            if (i < 0) {
+                ch = '-';
+                p = emitp(p, fd, &ch, 1);
+                i = -i;
+            }
+            p = emitp(p, fd, tmp, putdec(tmp, (unsigned int)i) - tmp);
+            break;
+        case 'u':
+            p = emitp(p, fd, tmp,
+                      putdec(tmp, va_arg(ap, unsigned int)) - tmp);
+            break;
+        case 'x':
+            p = emitp(p, fd, tmp,
+                      puthex(tmp, (unsigned long)va_arg(ap, unsigned int),
+                             zero ? w : 0) - tmp);
+            break;
+        case 'l':
+            fmt++;
+            p = emitp(p, fd, tmp,
+                      puthex(tmp, va_arg(ap, unsigned long), w) - tmp);
+            break;
+        }
+    }
+    if (dst)
+        *p = 0;
+}
+
+#ifdef CPM
+#define LDOUTFD 2
+#else
+#define LDOUTFD 1
+#endif
+
+void
+ldfmt_out(char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    vfmt(0, LDOUTFD, fmt, ap);
+    va_end(ap);
+}
+
+void
+ldfmt_err(char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    vfmt(0, 2, fmt, ap);
+    va_end(ap);
+}
+
+void
+ldfmt_sprintf(char *dst, char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    vfmt(dst, -1, fmt, ap);
+    va_end(ap);
+}
+
+static void
+errs(char *s)
+{
+    wrall(2, s, strlen(s));
+}
+
+static FILE *lfhead;
+
+static FILE *
+lf_open(name, mode)
+char *name;
+char *mode;
+{
+    int fd;
+    FILE *f;
+
+    if (mode[0] == 'r')
+        fd = open(name, O_RDONLY);
+    else {
+        fd = creat(name, 0666);
+        if (fd >= 0) {
+            close(fd);
+            fd = open(name, O_RDWR);
+        }
+    }
+    if (fd < 0)
+        return NULL;
+    f = (FILE *)malloc(sizeof(FILE) + LBUFSZ);
+    if (!f) {
+        close(fd);
+        return NULL;
+    }
+    memset(f, 0, sizeof(FILE));
+    f->fd = fd;
+    f->buf = (char *)(f + 1);
+    f->next = lfhead;
+    lfhead = f;
+    return f;
+}
+
+static int
+lf_flush(f)
+FILE *f;
+{
+    if (f->wn) {
+        if (write(f->fd, f->buf, f->wn) != f->wn)
+            return -1;
+        f->wn = 0;
+    }
+    return 0;
+}
+
+static int
+lf_close(f)
+FILE *f;
+{
+    FILE **pp;
+
+    if (!f)
+        return -1;
+    lf_flush(f);
+    for (pp = &lfhead; *pp; pp = &(*pp)->next)
+        if (*pp == f) {
+            *pp = f->next;
+            break;
+        }
+    close(f->fd);
+    free(f);
+    return 0;
+}
+
+static void
+lf_flushall(void)
+{
+    FILE *f;
+
+    for (f = lfhead; f; f = f->next)
+        lf_flush(f);
+}
+
+static void
+lddie(void)
+{
+    lf_flushall();
+    exit(1);
+}
+
+static int
+lf_seek(f, off, whence)
+FILE *f;
+long off;
+int whence;
+{
+    if (lf_flush(f) != 0)
+        return -1;
+    if (off < 0)
+        return -1;
+    if (fdseek(f->fd, off) < 0)
+        return -1;
+    f->pos = off;
+    f->ri = f->rn = 0;
+    return 0;
+}
+
+static int lf_read(void *, unsigned, FILE *);
+static int lf_write(void *, unsigned, FILE *);
+
+static int
+lf_getc(f)
+FILE *f;
+{
+    char ch;
+
+    if (lf_read(&ch, 1, f) != 1)
+        return EOF;
+    return (unsigned char)ch;
+}
+
+static int
+lf_putc(c, f)
+int c;
+FILE *f;
+{
+    char ch = (char)c;
+
+    if (lf_write(&ch, 1, f) != 1)
+        return EOF;
+    return c & 0xff;
+}
+
+static int
+lf_read(buf, want, f)
+void *buf;
+unsigned want;
+FILE *f;
+{
+    char *dst = (char *)buf;
+    unsigned got = 0;
+
+    while (got < want) {
+        if (f->ri >= f->rn) {
+            int n;
+
+            if (f->wn && lf_flush(f) != 0)
+                break;
+            n = read(f->fd, f->buf, LBUFSZ);
+            if (n <= 0)
+                break;
+            f->ri = 0;
+            f->rn = n;
+        }
+        dst[got++] = f->buf[f->ri++];
+        f->pos++;
+    }
+    return (int)got;
+}
+
+static int
+lf_write(buf, want, f)
+void *buf;
+unsigned want;
+FILE *f;
+{
+    char *src = (char *)buf;
+    unsigned done = 0, k;
+
+    while (done < want) {
+        if (f->wn == LBUFSZ && lf_flush(f) != 0)
+            break;
+        k = LBUFSZ - f->wn;
+        if (k > want - done)
+            k = want - done;
+        while (k--) {
+            f->buf[f->wn++] = src[done++];
+            f->pos++;
+        }
+    }
+    return (int)done;
+}
+
+#define fopen lf_open
+#define fclose lf_close
+#define fread(buf, size, nitems, fp) lf_read(buf, nitems, fp)
+#define fwrite(buf, size, nitems, fp) lf_write(buf, nitems, fp)
+#define fseek lf_seek
+#define fgetc lf_getc
+#define getc lf_getc
+#define fputc lf_putc
+#define fflush lf_flush
+#define ftell(f) ((f)->pos)
+
+/*
+ * segment names for diagnostics
+ */
+static char *wsSegNames[] = { "undef", "text", "data", "bss", "abs", "ext" };
+
+/*
+ * relocation encoding, locally implemented over the file layer
+ */
+static void
+wsEncBump(FILE *fp, int bump)
+{
+    while (bump >= REL_BUMP_LIM) {
+        fputc(REL_BUMP_EXT + REL_BUMP_MAX, fp);
+        fputc(0xff, fp);
+        bump -= REL_BUMP_LIM;
+    }
+    if (bump >= REL_BUMP_EXT) {
+        bump -= REL_BUMP_EXT;
+        fputc((bump >> 8) + REL_BUMP_EXT, fp);
+        fputc(bump & 0xff, fp);
+    } else if (bump)
+        fputc(bump, fp);
+}
+
+static void
+wsEncReloc(FILE *fp, int seg, int symidx, int hilo)
+{
+    int control;
+
+    switch (seg) {
+    case SEG_ABS:
+        fputc(REL_ABS + hilo, fp);
+        return;
+    case SEG_TEXT:
+        fputc(REL_TEXT + hilo, fp);
+        return;
+    case SEG_DATA:
+        fputc(REL_DATA + hilo, fp);
+        return;
+    case SEG_BSS:
+        fputc(REL_BSS + hilo, fp);
+        return;
+    }
+    control = symidx + REL_SYM_OFS;
+    if (control < REL_EXT_THR1)
+        fputc(((control + REL_SYM_SHIFT) << 2) | hilo, fp);
+    else if (control < REL_EXT_THR2) {
+        fputc(REL_SYM_EXT | hilo, fp);
+        fputc(control - REL_EXT_THR1, fp);
+    } else {
+        control -= REL_EXT_THR2;
+        fputc(REL_SYM_EXT | hilo, fp);
+        fputc((control >> 8) + REL_EXT_LONG, fp);
+        fputc(control, fp);
+    }
+}
+
+static void
+wsEndReloc(FILE *fp)
+{
+    fputc(0, fp);
+}
 
 char verbose;
 char Vflag;            /* -V: list object files */
@@ -320,31 +819,39 @@ struct lnksym {
 };
 
 
-/* prototypes for functions defined below */
-void wsEncBump(FILE *, int);
-void wsEncReloc(FILE *, int, int, int);
-void wsEndReloc(FILE *);
+struct useline {
+    char *opt;
+    char *desc;
+};
+
+static struct useline uselines[] = {
+    { "-V", "list object files linked" },
+    { "-r", "emit relocatable output (for subsequent links)" },
+    { "-R", "write a raw image, with no 16-byte header" },
+    { "-s", "strip symbol table from output" },
+    { "-9", "use 9-char symbols in output (default 15)" },
+    { "-A<image>", "resolve undefined symbols from a linked image" },
+    { "-L<dir>", "add <dir> to library search path" },
+    { "-l<lib>", "link with library lib<lib>.a" },
+    { "-Ttext=addr", "set text segment base address" },
+    { "-Tdata=addr", "set data segment base address" },
+    { "-Tbss=addr", "set bss segment base address" },
+    { "-Sdata", "fold every section into data (with -r, bss as zeros)" },
+    { "-Stext", "fold every section into text (with -r, bss as zeros)" },
+    { "-Shigh", "park an unplaced data-only object after bss" },
+    { 0, 0 }
+};
+
 void
 usage()
 {
-    fprintf(stderr, "usage: ld [-vV9rsR] [-o outfile] [-A<image>] [-L<dir>] [-l<lib>] [-Ttext=addr] [-Tdata=addr] [-Tbss=addr] file...\n");
-    fprintf(stderr, "  -V            list object files linked\n");
-    fprintf(stderr, "  -r            emit relocatable output (for subsequent links)\n");
-    fprintf(stderr, "  -R            write a raw image, with no 16-byte header\n");
-    fprintf(stderr, "  -s            strip symbol table from output\n");
-    fprintf(stderr, "  -9            use 9-char symbols in output (default 15)\n");
-    fprintf(stderr, "  -A<image>     resolve undefined symbols from a linked image\n");
-    fprintf(stderr, "  -L<dir>       add <dir> to library search path\n");
-    fprintf(stderr, "  -l<lib>       link with library lib<lib>.a\n");
-    fprintf(stderr, "  -Ttext=addr   set text segment base address\n");
-    fprintf(stderr, "  -Tdata=addr   set data segment base address\n");
-    fprintf(stderr, "  -Tbss=addr    set bss segment base address\n");
-    fprintf(stderr, "  -Sdata        fold every section into data (with -r, bss as zeros)\n");
-    fprintf(stderr, "  -Stext        fold every section into text (with -r, bss as zeros)\n");
-    fprintf(stderr, "  -Shigh        park an unplaced data-only object after bss\n");
-    exit(1);
-}
+    int i;
 
+    errs("usage: ld [-vV9rsR] [-o outfile] [-A<image>] [-L<dir>] [-l<lib>] [-Ttext=addr] [-Tdata=addr] [-Tbss=addr] file...\n");
+    for (i = 0; uselines[i].opt; i++)
+        ldfmt_err("  %-14s%s\n", uselines[i].opt, uselines[i].desc);
+    lddie();
+}
 /*
  * find library file in search paths
  * given "foo", searches for "libfoo.a" in each -L directory
@@ -453,8 +960,8 @@ unsigned n;
         permleft = n > PERMCHUNK ? n : PERMCHUNK;
         permp = malloc(permleft);
         if (!permp) {
-            fprintf(stderr, "ld: out of memory\n");
-            exit(1);
+            ldfmt_err("ld: out of memory\n");
+            lddie();
         }
     }
     p = permp;
@@ -473,7 +980,7 @@ char *name;
     FILE *fp;
 
     for (i = 0; i < nlibpaths; i++) {
-        sprintf(path, "%s/lib%s.a", libpaths[i], name);
+        ldfmt_sprintf(path, "%s/lib%s.a", libpaths[i], name);
         fp = fopen(path, "rb");
         if (fp) {
             fclose(fp);
@@ -489,8 +996,8 @@ void
 error(msg)
 char *msg;
 {
-    fprintf(stderr, "ld: %s\n", msg);
-    exit(1);
+    ldfmt_err("ld: %s\n", msg);
+    lddie();
 }
 
 void
@@ -498,8 +1005,8 @@ error2(msg, arg)
 char *msg;
 char *arg;
 {
-    fprintf(stderr, "ld: %s: %s\n", msg, arg);
-    exit(1);
+    ldfmt_err("ld: %s: %s\n", msg, arg);
+    lddie();
 }
 
 unsigned short
@@ -546,15 +1053,12 @@ unsigned char
 decode_seg(type)
 unsigned char type;
 {
+    unsigned char t = type & 0x07;
     unsigned char seg;
 
-    switch (type & 0x07) {
-    case 4: return SEG_ABS;
-    case 5: seg = SEG_TEXT; break;
-    case 6: seg = SEG_DATA; break;
-    case 7: seg = SEG_BSS; break;
-    default: return SEG_EXT;
-    }
+    if (t < 4 || t > 7)
+        return SEG_EXT;
+    seg = t == 4 ? SEG_ABS : t - 4;
     /* -Sdata/-Stext folds every relocatable section into one segment */
     if (seg_fold && seg != SEG_ABS)
         seg = seg_fold;
@@ -636,10 +1140,10 @@ struct object *obj;
              */
             if (s->seg == SEG_BSS && seg == SEG_BSS)
                 return s;
-            fprintf(stderr, "ld: duplicate symbol: %s\n", name);
-            fprintf(stderr, "  defined in %s and %s\n",
+            ldfmt_err("ld: duplicate symbol: %s\n", name);
+            ldfmt_err("  defined in %s and %s\n",
                     s->obj ? s->obj->name : "?", obj ? obj->name : "?");
-            exit(1);
+            lddie();
         }
         if (seg != SEG_EXT) {
             /* this is the definition */
@@ -663,35 +1167,21 @@ struct object *obj;
     return s;
 }
 
-/*
- * read object file header and symbols
- */
-void
-read_object(name)
+static struct object *
+new_object(name, path, fp, base)
 char *name;
+char *path;
+FILE *fp;
+long base;
 {
     struct object *obj;
-    struct symbol *gsym;
-    FILE *fp;
-    unsigned char magic;
-    unsigned short val;
-    unsigned char type, seg;
-    char symname[16];
-    int i;
-
-    fp = fopen(name, "rb");
-    if (fp == NULL)
-        error2("cannot open", name);
-
-    magic = read_byte(fp);
-    if (magic != MAGIC)
-        error2("bad magic", name);
 
     obj = (struct object *)xalloc(sizeof(struct object));
     memset(obj, 0, sizeof(struct object));
     obj->name = name;
-    obj->path = name;
+    obj->path = path;
     obj->fp = fp;
+    obj->file_base = base;
 
     obj->config = read_byte(fp);
     obj->symlen = (obj->config & CONF_SYMASK) * 2 + 1;
@@ -702,14 +1192,13 @@ char *name;
     obj->heap_size = read_word(fp);
     obj->hdr_text_off = read_word(fp);
     obj->hdr_data_off = read_word(fp);
-
     obj->num_syms = obj->symtab_size / (obj->symlen + 3);
 
     if (Vflag)
-        printf("%s\n", name);
+        ldfmt_out("%s\n", name);
 
     if (verbose) {
-        printf("%s: symlen=%d text=%d data=%d bss=%d syms=%d\n",
+        ldfmt_out("%s: symlen=%d text=%d data=%d bss=%d syms=%d\n",
                name, obj->symlen,
                obj->text_size, obj->data_size, obj->bss_size, obj->num_syms);
     }
@@ -721,6 +1210,19 @@ char *name;
         objects_tail->next = obj;
         objects_tail = obj;
     }
+    return obj;
+}
+
+static void
+finish_object(obj, fp)
+struct object *obj;
+FILE *fp;
+{
+    struct symbol *gsym;
+    unsigned short val;
+    unsigned char type, seg;
+    char symname[16];
+    int i;
 
     /* allocate local symbol table for relocation lookups */
     obj->symtab = (struct symbol **)xalloc(obj->num_syms * sizeof(struct symbol *));
@@ -728,7 +1230,8 @@ char *name;
     obj->symseg = (unsigned char *)xalloc(obj->num_syms);
 
     /* skip to symbol table: header(16) + text + data */
-    fseek(fp, (long)(16 + obj->text_size + obj->data_size), SEEK_SET);
+    fseek(fp, (long)(obj->file_base + 16 + obj->text_size + obj->data_size),
+          SEEK_SET);
 
     /* read symbols */
     for (i = 0; i < obj->num_syms; i++) {
@@ -738,7 +1241,6 @@ char *name;
         symname[obj->symlen] = '\0';
         seg = decode_seg(type);
 
-        /* add to global symbol table, get back pointer */
         gsym = (type & 0x08)
                 ? sym_define(symname, val, seg, type, obj)
                 : sym_local(symname, val, seg, type, obj);
@@ -747,7 +1249,7 @@ char *name;
         obj->symseg[i] = seg;
 
         if (verbose > 1) {
-            printf("  [%d] %s: val=0x%04x seg=%s%s\n",
+            ldfmt_out("  [%d] %s: val=0x%04x seg=%s%s\n",
                    i, symname, val, wsSegNames[seg],
                    (type & 0x08) ? " global" : "");
         }
@@ -769,9 +1271,32 @@ char *name;
     obj->dataRelocOff = ftell(fp);
 
     if (verbose > 1) {
-        printf("  text_reloc@0x%lx data_reloc@0x%lx\n",
+        ldfmt_out("  text_reloc@0x%lx data_reloc@0x%lx\n",
                obj->textRelocOff, obj->dataRelocOff);
     }
+}
+
+/*
+ * read object file header and symbols
+ */
+void
+read_object(name)
+char *name;
+{
+    struct object *obj;
+    FILE *fp;
+    unsigned char magic;
+
+    fp = fopen(name, "rb");
+    if (fp == NULL)
+        error2("cannot open", name);
+
+    magic = read_byte(fp);
+    if (magic != MAGIC)
+        error2("bad magic", name);
+
+    obj = new_object(name, name, fp, 0);
+    finish_object(obj, fp);
 
     /*
      * Done with it until pass 2, which opens it again by name.  Held
@@ -822,112 +1347,23 @@ long base;
 char *membername;
 {
     struct object *obj;
-    struct symbol *gsym;
     unsigned char magic;
-    unsigned short val;
-    unsigned char type, seg;
-    char symname[16];
     char *fullname;
-    int i;
 
     fseek(fp, (long)(base), SEEK_SET);
 
     magic = read_byte(fp);
     if (magic != MAGIC) {
-        fprintf(stderr, "ld: %s(%s): bad magic\n", arname, membername);
+        ldfmt_err("ld: %s(%s): bad magic\n", arname, membername);
         return;
     }
 
     /* create display name "archive(member)" */
     fullname = (char *)xalloc(strlen(arname) + strlen(membername) + 3);
-    sprintf(fullname, "%s(%s)", arname, membername);
+    ldfmt_sprintf(fullname, "%s(%s)", arname, membername);
 
-    obj = (struct object *)xalloc(sizeof(struct object));
-    memset(obj, 0, sizeof(struct object));
-    obj->name = fullname;
-    obj->path = arname;
-    obj->fp = fp;
-    obj->file_base = base;
-
-    obj->config = read_byte(fp);
-    obj->symlen = (obj->config & CONF_SYMASK) * 2 + 1;
-    obj->symtab_size = read_word(fp);
-    obj->text_size = read_word(fp);
-    obj->data_size = read_word(fp);
-    obj->bss_size = read_word(fp);
-    obj->heap_size = read_word(fp);
-    obj->hdr_text_off = read_word(fp);
-    obj->hdr_data_off = read_word(fp);
-
-    obj->num_syms = obj->symtab_size / (obj->symlen + 3);
-
-    if (Vflag)
-        printf("%s\n", fullname);
-
-    if (verbose) {
-        printf("%s: symlen=%d text=%d data=%d bss=%d syms=%d\n",
-               fullname, obj->symlen,
-               obj->text_size, obj->data_size, obj->bss_size, obj->num_syms);
-    }
-
-    /* add to list */
-    if (!objects) {
-        objects = objects_tail = obj;
-    } else {
-        objects_tail->next = obj;
-        objects_tail = obj;
-    }
-
-    /* allocate local symbol table for relocation lookups */
-    obj->symtab = (struct symbol **)xalloc(obj->num_syms * sizeof(struct symbol *));
-    obj->symval = (unsigned short *)xalloc(obj->num_syms * sizeof(unsigned short));
-    obj->symseg = (unsigned char *)xalloc(obj->num_syms);
-
-    /* seek to symbol table */
-    fseek(fp, (long)(base + 16 + obj->text_size + obj->data_size), SEEK_SET);
-
-    /* read symbols */
-    for (i = 0; i < obj->num_syms; i++) {
-        val = read_word(fp);
-        type = read_byte(fp);
-        fread(symname, 1, obj->symlen, fp);
-        symname[obj->symlen] = '\0';
-        seg = decode_seg(type);
-
-        gsym = (type & 0x08)
-                ? sym_define(symname, val, seg, type, obj)
-                : sym_local(symname, val, seg, type, obj);
-        obj->symtab[i] = gsym;
-        obj->symval[i] = val;
-        obj->symseg[i] = seg;
-
-        if (verbose > 1) {
-            printf("  [%d] %s: val=0x%04x seg=%s%s\n",
-                   i, symname, val, wsSegNames[seg],
-                   (type & 0x08) ? " global" : "");
-        }
-    }
-
-    /* record relocation table positions (relative to file, not archive) */
-    obj->textRelocOff = ftell(fp);
-
-    /* skip text relocs to find data relocs */
-    while (1) {
-        unsigned char b = read_byte(fp);
-        if (b == 0) break;
-        if (b >= 32 && b < 64) read_byte(fp);
-        else if (b == 0xfc) {
-            b = read_byte(fp);
-            if (b >= 0x80) read_byte(fp);
-        }
-    }
-    obj->dataRelocOff = ftell(fp);
-
-    if (verbose > 1) {
-        printf("  text_reloc@0x%lx data_reloc@0x%lx\n",
-               obj->textRelocOff, obj->dataRelocOff);
-    }
-
+    obj = new_object(fullname, arname, fp, base);
+    finish_object(obj, fp);
 }
 
 /*
@@ -1001,7 +1437,7 @@ struct infile *f;
         error2("bad archive magic", name);
 
     if (verbose) {
-        printf("scanning %s archive %s\n", v7 ? "v7" : "ws", name);
+        ldfmt_out("scanning %s archive %s\n", v7 ? "v7" : "ws", name);
     }
 
     /*
@@ -1058,6 +1494,15 @@ struct infile *f;
  * all, so draining an archive this way is cheap where draining it by
  * ar_needed() is what made the linker slow.
  */
+static long
+read3(p)
+unsigned char *p;
+{
+    return (long)(p[0] & 0xff)
+         | ((long)(p[1] & 0xff) << 8)
+         | ((long)(p[2] & 0xff) << 16);
+}
+
 int
 ar_byindex(name, fp, v7)
 char *name;
@@ -1091,9 +1536,7 @@ int v7;
          * the fourth, and reading three keeps this off long
          * arithmetic it does not need.
          */
-        idxend = (long)(hdr[V7_SIZEOFF] & 0xff)
-               | ((long)(hdr[V7_SIZEOFF + 1] & 0xff) << 8)
-               | ((long)(hdr[V7_SIZEOFF + 2] & 0xff) << 16);
+        idxend = read3(&hdr[V7_SIZEOFF]);
         idxbase = 2 + V7_HDRSIZ;
     } else {
         if (fread(hdr, 1, 2, fp) != 2)
@@ -1129,9 +1572,7 @@ int v7;
                 break;
             if (fread(hdr, 1, 3, fp) != 3)
                 break;
-            memboff = (long)(hdr[0] & 0xff)
-                    | ((long)(hdr[1] & 0xff) << 8)
-                    | ((long)(hdr[2] & 0xff) << 16);
+            memboff = read3(hdr);
             for (j = 0; (c = getc(fp)) != EOF && c; ) {
                 if (j < (int)sizeof(symname) - 1)
                     symname[j++] = c;
@@ -1172,7 +1613,7 @@ int v7;
             }
 
             if (verbose)
-                printf("including %s(%s) [index]\n", name, membername);
+                ldfmt_out("including %s(%s) [index]\n", name, membername);
             read_ar_obj(name, fp, base, membername);
             count++;
             added++;
@@ -1185,6 +1626,7 @@ int v7;
     return count;
 }
 
+#ifdef DO_HITECH
 /*
  * map Hi-Tech psect name to Whitesmith segment
  */
@@ -1228,8 +1670,6 @@ int maxlen;
     return i;
 }
 
-#ifdef DO_HITECH
-
 /*
  * read Hi-Tech object file
  */
@@ -1268,7 +1708,7 @@ char *name;
     obj->is_hitech = 1;
 
     if (Vflag)
-        printf("%s (HiTech)\n", name);
+        ldfmt_out("%s (HiTech)\n", name);
 
     /* add to object list */
     if (!objects) {
@@ -1395,7 +1835,7 @@ char *name;
 
                     /* overflow check for 32->16 bit */
                     if (val > 0xFFFF && verbose) {
-                        fprintf(stderr, "ld: warning: %s value truncated\n",
+                        ldfmt_err("ld: warning: %s value truncated\n",
                                 symname);
                     }
 
@@ -1425,7 +1865,7 @@ char *name;
                     }
 
                     if (verbose > 1) {
-                        printf("  %s: val=0x%04x seg=%s%s\n",
+                        ldfmt_out("  %s: val=0x%04x seg=%s%s\n",
                                symname, (unsigned short)val,
                                wsSegNames[seg],
                                (flags & HT_F_GLOBAL) ? " global" : "");
@@ -1456,7 +1896,7 @@ done_parsing:
     obj->fp = NULL;
 
     if (verbose) {
-        printf("%s: text=%d data=%d bss=%d relocs=%d\n",
+        ldfmt_out("%s: text=%d data=%d bss=%d relocs=%d\n",
                name, textsize, datasize, bsssize, nhtrelocs);
     }
 }
@@ -1489,7 +1929,7 @@ char *membername;
 
     /* create "archive(member)" name */
     fullname = xalloc(strlen(arname) + strlen(membername) + 3);
-    sprintf(fullname, "%s(%s)", arname, membername);
+    ldfmt_sprintf(fullname, "%s(%s)", arname, membername);
 
     obj = (struct object *)xalloc(sizeof(struct object));
     memset(obj, 0, sizeof(struct object));
@@ -1500,7 +1940,7 @@ char *membername;
     obj->is_hitech = 1;
 
     if (Vflag)
-        printf("%s (HiTech)\n", fullname);
+        ldfmt_out("%s (HiTech)\n", fullname);
 
     /* add to object list */
     if (!objects) {
@@ -1665,7 +2105,7 @@ done_ar:
     obj->fp = NULL;
 
     if (verbose) {
-        printf("%s: text=%d data=%d bss=%d relocs=%d\n",
+        ldfmt_out("%s: text=%d data=%d bss=%d relocs=%d\n",
                fullname, textsize, datasize, bsssize, nhtrelocs);
     }
 }
@@ -1696,7 +2136,7 @@ int symcnt;
         if (symflag == HT_SYM_DEF || symflag == HT_SYM_COMMON) {
             if (is_undefined(symname)) {
                 if (verbose) {
-                    printf("  %s satisfies undefined\n", symname);
+                    ldfmt_out("  %s satisfies undefined\n", symname);
                 }
                 return 1;
             }
@@ -1731,7 +2171,7 @@ char *name;
     num_mods = buf[2] | (buf[3] << 8);
 
     if (verbose) {
-        printf("scanning HiTech library %s: %d modules\n", name, num_mods);
+        ldfmt_out("scanning HiTech library %s: %d modules\n", name, num_mods);
     }
 
     modoff = 4 + sym_size;  /* module data starts after symbol directory */
@@ -1770,7 +2210,7 @@ char *name;
         /* check if this module is needed */
         if (ht_ar_needed(fp, mod_symoff, symCnt)) {
             if (verbose) {
-                printf("including %s(%s)\n", name, moduleName);
+                ldfmt_out("including %s(%s)\n", name, moduleName);
             }
             read_ht_ar_obj(name, fp, modoff, moduleSize, moduleName);
             count++;
@@ -1849,7 +2289,7 @@ bss_merge()
 {
     struct object *obj;
     struct symbol *s;
-    unsigned short *off, *siz;
+    unsigned short *off;
     struct symbol **sym;
     int i, j, n;
     unsigned short base, shift;
@@ -1880,7 +2320,6 @@ bss_merge()
         return;
 
     off = (unsigned short *)xalloc(maxsyms * sizeof(*off));
-    siz = (unsigned short *)xalloc(maxsyms * sizeof(*siz));
     sym = (struct symbol **)xalloc(maxsyms * sizeof(*sym));
 
     /*
@@ -1910,25 +2349,30 @@ bss_merge()
             sym[n] = s;
             n++;
         }
-        for (i = 1; i < n; i++)                   /* by offset */
-            for (j = i; j > 0 && off[j] < off[j - 1]; j--) {
-                unsigned short t = off[j]; off[j] = off[j-1]; off[j-1] = t;
-                s = sym[j]; sym[j] = sym[j-1]; sym[j-1] = s;
-            }
-        for (i = 0; i < n; i++)
-            siz[i] = (i + 1 < n) ? off[i + 1] - off[i]
-                                 : obj->bss_size - off[i];
+        for (i = 1; i < n; i++) {                  /* by offset */
+            unsigned short t = off[i];
+            struct symbol *ts = sym[i];
 
+            for (j = i; j > 0 && t < off[j - 1]; j--) {
+                off[j] = off[j - 1];
+                sym[j] = sym[j - 1];
+            }
+            off[j] = t;
+            sym[j] = ts;
+        }
         tail = &obj->exc;
         shift = 0;
         for (i = 0; i < n; i++) {
+            unsigned short z = (i + 1 < n) ? off[i + 1] - off[i]
+                                 : obj->bss_size - off[i];
+
             s = sym[i];
             if (!(s->type & 0x08) || s->obj == obj) {
                 /* ours: it says how big the thing is, and on the
                  * second pass it moves down by what went before it */
                 if (phase == 0) {
                     if (s->type & 0x08)
-                        s->size = siz[i];
+                        s->size = z;
                 } else {
                     s->value -= shift;
                 }
@@ -1942,26 +2386,26 @@ bss_merge()
              * offset, which is what a zero-length delta means.  The
              * address still merges; that happened in sym_define.
              */
-            if (siz[i] == 0)
+            if (z == 0)
                 continue;
-            if (s->size != siz[i]) {
-                fprintf(stderr,
+            if (s->size != z) {
+                ldfmt_err(
                     "ld: %s is %u bytes in %s but %u in %s\n",
                     s->name, s->size, s->obj ? s->obj->name : "?",
-                    siz[i], obj->name);
-                exit(1);
+                    z, obj->name);
+                lddie();
             }
             e = (struct bssexc *)xalloc(sizeof(*e));
             e->off = off[i];
-            e->len = siz[i];
+            e->len = z;
             e->next = 0;
             *tail = e;
             tail = &e->next;
-            shift += siz[i];
+            shift += z;
         }
         if (phase == 1) {
             if (shift && verbose)
-                printf("%s: %u bytes of bss merged away\n",
+                ldfmt_out("%s: %u bytes of bss merged away\n",
                        obj->name, shift);
             obj->bss_size -= shift;
         }
@@ -2046,7 +2490,7 @@ char *name;
          */
         s = sym_lookup(symname);
         if (s && s->seg != SEG_EXT)
-            fprintf(stderr, "ld: -A: %s: the module defines this too\n",
+            ldfmt_err("ld: -A: %s: the module defines this too\n",
                     symname);
 
         a = (struct abssym *)permalloc(sizeof(struct abssym) + symlen);
@@ -2062,6 +2506,18 @@ char *name;
         abssyms = a;
     }
     fclose(fp);
+}
+
+static void
+lnk_vals(vals)
+unsigned short *vals;
+{
+    vals[LSYM_LTEXT] = text_base;
+    vals[LSYM_HTEXT] = text_base + total_text;
+    vals[LSYM_LDATA] = data_base;
+    vals[LSYM_HDATA] = data_base + total_data;
+    vals[LSYM_LBSS]  = bss_base;
+    vals[LSYM_HBSS]  = bss_base + total_bss;
 }
 
 void
@@ -2137,7 +2593,7 @@ pass1_layout()
         }
 
         if (verbose) {
-            printf("%s: text@0x%04x data@0x%04x bss@0x%04x%s\n",
+            ldfmt_out("%s: text@0x%04x data@0x%04x bss@0x%04x%s\n",
                    obj->name, obj->text_off, obj->data_off, obj->bss_off,
                    obj->placed ? " (placed)" : "");
         }
@@ -2259,7 +2715,7 @@ pass1_layout()
              * extern still undefined here is expected and is not worth
              * reporting; the final link is what names and fails on it. */
             if (!rflag)
-                fprintf(stderr, "ld: undefined symbol: %s\n", s->name);
+                ldfmt_err("ld: undefined symbol: %s\n", s->name);
             undef_count++;
             continue;
         }
@@ -2270,27 +2726,22 @@ pass1_layout()
          * object's symbols were resolved to absolute addresses by the
          * -r link that produced it, so they are left alone. */
         if (s->obj && !s->obj->placed) {
-            switch (s->seg) {
-            case SEG_TEXT:
+            if (s->seg == SEG_TEXT)
                 s->value = text_base + s->obj->text_off + s->value;
-                break;
-            case SEG_DATA:
+            else if (s->seg == SEG_DATA)
                 s->value = data_base + s->obj->data_off +
                            (s->value - s->obj->text_size);
-                break;
-            case SEG_BSS:
+            else if (s->seg == SEG_BSS)
                 s->value = bss_base + s->obj->bss_off +
                            (s->value - s->obj->text_size - s->obj->data_size);
-                break;
-            }
         }
 
         if (verbose > 1) {
-            printf("resolved %s = 0x%04x\n", s->name, s->value);
+            ldfmt_out("resolved %s = 0x%04x\n", s->name, s->value);
         }
     }
     if (undef_count && !rflag)
-        exit(1);
+        lddie();
     }
 
     /* set linker symbol values and change to absolute */
@@ -2298,12 +2749,7 @@ pass1_layout()
         unsigned short vals[LSYM_COUNT];
         int i;
 
-        vals[LSYM_LTEXT] = text_base;
-        vals[LSYM_HTEXT] = text_base + total_text;
-        vals[LSYM_LDATA] = data_base;
-        vals[LSYM_HDATA] = data_base + total_data;
-        vals[LSYM_LBSS]  = bss_base;
-        vals[LSYM_HBSS]  = bss_base + total_bss;
+        lnk_vals(vals);
 
         for (i = 0; i < LSYM_COUNT; i++) {
             s = sym_lookup(lnksyms[i].name);
@@ -2311,47 +2757,9 @@ pass1_layout()
                 s->value = vals[i];
                 s->seg = SEG_ABS;
                 if (verbose)
-                    printf("%s = 0x%04x\n", lnksyms[i].name, vals[i]);
+                    ldfmt_out("%s = 0x%04x\n", lnksyms[i].name, vals[i]);
             }
         }
-    }
-}
-
-/*
- * get relocation target value for a symbol index
- */
-unsigned short
-getRelocVal(obj, ctrl)
-struct object *obj;
-int ctrl;
-{
-    struct symbol *s;
-    int idx;
-
-    /* decode control byte to get segment or symbol */
-    switch (ctrl) {
-    case 0x40:  /* absolute - no change */
-        return 0;
-    case 0x44:  /* text segment */
-        return text_base + obj->text_off;
-    case 0x48:  /* data segment */
-        return data_base + obj->data_off;
-    case 0x4c:  /* bss segment */
-        return bss_base + obj->bss_off;
-    default:
-        /* symbol reference */
-        if (ctrl >= 0x50 && ctrl < 0xfc) {
-            idx = ((ctrl - 0x50) >> 2);
-        } else {
-            /* extended encoding - not handled yet */
-            error("extended reloc encoding not supported");
-            return 0;
-        }
-        if (idx >= obj->num_syms) {
-            error("reloc symbol index out of range");
-        }
-        s = obj->symtab[idx];
-        return s->value;
     }
 }
 
@@ -2418,67 +2826,17 @@ struct relstream *rs;
     struct outreloc *r, *next;
 
 #ifdef CPM
-    sprintf(name, rs == &text_relocs ? "LD$$$T.TMP" : "LD$$$D.TMP");
+    ldfmt_sprintf(name, rs == &text_relocs ? "LD$$$T.TMP" : "LD$$$D.TMP");
 #else
-    sprintf(name, "/tmp/ld%d.%c", getpid(),
+    ldfmt_sprintf(name, "/tmp/ld%d.%c", getpid(),
             rs == &text_relocs ? 't' : 'd');
 #endif
 
-#ifdef linux
     rs->fp = fopen(name, "w+b");
     if (rs->fp == NULL)
         error2("cannot create", name);
 #ifndef CPM
     unlink(name);
-#endif
-#else
-    {
-        static struct _iobuf sp_txt, sp_dat;
-        static char sp_txt_buf[BUFSIZ], sp_dat_buf[BUFSIZ];
-        struct _iobuf *f;
-        char *buf;
-        int fd;
-
-        if (rs == &text_relocs) {
-            f = &sp_txt;
-            buf = sp_txt_buf;
-        } else {
-            f = &sp_dat;
-            buf = sp_dat_buf;
-        }
-        fd = creat(name, 0666);
-        if (fd < 0)
-            error2("cannot create", name);
-        close(fd);
-        fd = open(name, 2);             /* read-write */
-        if (fd < 0)
-            error2("cannot open", name);
-#ifndef CPM
-        unlink(name);
-#endif
-        /*
-         * A normal buffered stream, the way freopen would leave it
-         * for "w+b": _IORW so fseek lets a read follow the write,
-         * _IOMYBUF so fclose does not _buffree a buffer it did not
-         * get from _bufallo.  The buffer is a static array because
-         * _bufallo would ask sbrk, and sbrk is what has just failed.
-         */
-        f->_ptr = f->_base = buf;
-        f->_cnt = 0;
-#ifdef CPM
-        /*
-         * The relocation stream is binary.  The host branch opens
-         * "w+b"; the static stream has to say so itself, or fgetc
-         * stops at the first 0x1a and fputc turns every 0x0a into
-         * 0x0d 0x0a, and the final link sees a truncated set.
-         */
-        f->_flag = _IOWRT | _IORW | _IOMYBUF | _IOBINARY;
-#else
-        f->_flag = _IOWRT | _IORW | _IOMYBUF;
-#endif
-        f->_file = fd;
-        rs->fp = f;
-    }
 #endif
 
     rs->last = 0;
@@ -2611,7 +2969,7 @@ long off;
     if (winbase >= 0 && off >= winbase && off < winbase + winlen)
         return;
     winflush();
-    start = off - ((off - winlo) % WINSZ);
+    start = off - ((off - winlo) & (WINSZ - 1));
     winlen = WINSZ;
     if (start + winlen > winhi)
         winlen = (int)(winhi - start);
@@ -2689,12 +3047,10 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
 
             /* segment relocations: 0x40-0x4f range */
             if (b >= 0x40 && b < 0x50) {
+                unsigned char kind = b & ~3;
+
                 hilo = b & 3;
-                switch (b & ~3) {
-                case 0x40:  /* absolute - no adjustment */
-                    add = 0;
-                    break;
-                case 0x44:  /* text segment */
+                if (kind == 0x44) {
                     /* -r preserves the relocation, so the operand must
                      * stay relative to the output segment; adding the
                      * base here would be applied again on the final
@@ -2707,8 +3063,7 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
                         need_reloc = 1;
                         outseg = SEG_TEXT;
                     }
-                    break;
-                case 0x48:  /* data segment */
+                } else if (kind == 0x48) {
                     add = rflag ? obj->data_off
                          : (seg_fold == SEG_TEXT ? text_base : data_base)
                            + obj->data_off;
@@ -2716,8 +3071,7 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
                         need_reloc = 1;
                         outseg = SEG_DATA;
                     }
-                    break;
-                case 0x4c:  /* bss segment */
+                } else if (kind == 0x4c) {
                     add = rflag ? obj->bss_off
                          : (seg_fold == SEG_DATA ? data_base :
                             seg_fold == SEG_TEXT ? text_base : bss_base)
@@ -2727,55 +3081,22 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
                         need_reloc = 1;
                         outseg = SEG_BSS;
                     }
-                    break;
                 }
-            } else if (b >= 0x50 && b < 0xfc) {
+            } else if ((b >= 0x50 && b < 0xfc) || ((b & ~3) == 0xfc)) {
+                int ext = (b & ~3) == 0xfc;
+
                 /* symbol reference - low 2 bits are hilo */
                 hilo = b & 3;
-                idx = (b - 0x50) >> 2;
-                if (idx < obj->num_syms) {
-                    s = obj->symtab[idx];
-                    if (hilo && s->obj == obj) {
-                        /* hi/lo on symbol in same object: use segment base */
-                        if (s->seg == SEG_TEXT)
-                            add = text_base + obj->text_off;
-                        else if (s->seg == SEG_DATA)
-                            add = data_base + obj->data_off - obj->text_size;
-                        else if (s->seg == SEG_BSS)
-                            add = bss_base + obj->bss_off
-                                  - obj->text_size - obj->data_size;
-                        else
-                            add = s->value;
-                        /* in -r mode, preserve as symbol relocation */
-                        if (rflag && hilo)
-                            need_reloc = 1;
-                    } else {
-                        /* word reloc or external symbol.  In -r mode a
-                         * reference to a symbol that stays in the output
-                         * symbol table - still undefined, or a global -
-                         * is preserved with its addend intact for the
-                         * final link to resolve; adding the value now
-                         * would double-count it there. */
-                        if (rflag && (s->seg == SEG_EXT ||
-                                      (s->type & 0x08))) {
-                            add = 0;
-                            need_reloc = 1;
-                        } else {
-                            add = s->value;
-                            /* in -r mode, preserve symbol hi/lo relocations */
-                            if (rflag && hilo)
-                                need_reloc = 1;
-                        }
-                    }
-                }
-            } else if ((b & ~3) == 0xfc) {
-                /* extended symbol encoding - low 2 bits are hilo */
-                hilo = b & 3;
-                b = read_byte(obj->fp);
-                if (b < 0x80) {
-                    idx = b + 47 - 4;
+                if (!ext) {
+                    idx = (b - 0x50) >> 2;
                 } else {
-                    idx = ((b - 0x80) << 8) + read_byte(obj->fp) + 175 - 4;
+                    b = read_byte(obj->fp);
+                    if (b < 0x80) {
+                        idx = b + 47 - 4;
+                    } else {
+                        idx = ((b - 0x80) << 8) + read_byte(obj->fp)
+                              + 175 - 4;
+                    }
                 }
                 if (idx < obj->num_syms) {
                     s = obj->symtab[idx];
@@ -2822,10 +3143,10 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
              * relocations - so this is a refusal, not a gap.
              */
             if (bssrel && hilo) {
-                fprintf(stderr,
+                ldfmt_err(
                     "ld: %s: byte relocation on a bss offset\n",
                     obj->name);
-                exit(1);
+                lddie();
             }
 
             /* determine relocation size */
@@ -2914,11 +3235,11 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
                              * something.
                              */
                             if (defbits && callbits != defbits) {
-                                fprintf(stderr,
+                                ldfmt_err(
                                     "ld: call ABI mismatch: %s: call site %s, definition %s (in %s @%04x, op %02x)\n",
                                     s->name, abinm[callbits], abinm[defbits],
                                     obj->name, pos, op);
-                                exit(1);
+                                lddie();
                             }
                         }
                         if (callbits > 0)
@@ -2947,7 +3268,7 @@ unsigned short reloc_base;      /* offset to add to pos for -r relocations */
                 }
 
                 if (verbose > 2) {
-                    printf("    reloc @%04x += %04x -> %02x (%s)\n",
+                    ldfmt_out("    reloc @%04x += %04x -> %02x (%s)\n",
                            seg_base + pos, add,
                            hilo ? bget(pos) : (bget(pos) | (bget(pos+1)<<8)),
                            hilo == 0 ? "word" : hilo == 1 ? "lo" : "hi");
@@ -3029,7 +3350,7 @@ unsigned short seg_base;
             /* symbol reference: lookup target name */
             s = sym_lookup(r->target);
             if (s == NULL) {
-                fprintf(stderr, "ld: undefined symbol: %s\n", r->target);
+                ldfmt_err("ld: undefined symbol: %s\n", r->target);
                 target_val = 0;
             } else {
                 target_val = s->value;
@@ -3047,7 +3368,7 @@ unsigned short seg_base;
         }
 
         if (verbose > 2) {
-            printf("  ht_reloc @%04x += %04x (%s)\n",
+            ldfmt_out("  ht_reloc @%04x += %04x (%s)\n",
                    seg_base + pos, target_val, r->target);
         }
     }
@@ -3067,19 +3388,14 @@ unsigned seg_size;
     unsigned short vals[LSYM_COUNT];
     int i;
 
-    vals[LSYM_LTEXT] = text_base;
-    vals[LSYM_HTEXT] = text_base + total_text;
-    vals[LSYM_LDATA] = data_base;
-    vals[LSYM_HDATA] = data_base + total_data;
-    vals[LSYM_LBSS]  = bss_base;
-    vals[LSYM_HBSS]  = bss_base + total_bss;
+    lnk_vals(vals);
 
     for (i = 0; i < LSYM_COUNT; i++) {
         if (lnksyms[i].obj == obj && lnksyms[i].off + 1 < seg_size) {
             bput(lnksyms[i].off, vals[i] & 0xff);
             bput(lnksyms[i].off + 1, vals[i] >> 8);
             if (verbose > 1)
-                printf("  patched %s at data+0x%04x = 0x%04x\n",
+                ldfmt_out("  patched %s at data+0x%04x = 0x%04x\n",
                        lnksyms[i].name, lnksyms[i].off, vals[i]);
         }
     }
@@ -3208,7 +3524,6 @@ int n;
 {
     static unsigned char zbuf[512];
 
-    memset(zbuf, 0, sizeof(zbuf));
     while (n > 0) {
         int m = n > sizeof(zbuf) ? sizeof(zbuf) : n;
 
@@ -3216,6 +3531,16 @@ int n;
             error("write error");
         n -= m;
     }
+}
+
+static void
+ordererr(isdata)
+int isdata;
+{
+    if (isdata)
+        error("objects out of address order (data)");
+    else
+        error("objects out of address order (text)");
 }
 
 void
@@ -3293,7 +3618,7 @@ pass2_output()
     if (!rawflag) {
         /* write header */
         write_byte(MAGIC);
-        config = CONF_LITTLE | ((symlen - 1) / 2);
+        config = CONF_LITTLE | ((symlen - 1) >> 1);
         if (!rflag)
             config |= CONF_NORELO;
         write_byte(config);
@@ -3335,9 +3660,9 @@ pass2_output()
      * file and lets the link hold one input at a time.
      */
 #ifdef CPM
-    sprintf(tmpname, "LD$$$M.TMP");
+    ldfmt_sprintf(tmpname, "LD$$$M.TMP");
 #else
-    sprintf(tmpname, "/tmp/ld%d", getpid());
+    ldfmt_sprintf(tmpname, "/tmp/ld%d", getpid());
 #endif
     datafp = fopen(tmpname, "w+b");
     if (datafp == NULL)
@@ -3347,74 +3672,57 @@ pass2_output()
 #endif
 
     {
-        unsigned short cur_text = 0, cur_data = 0;
+        unsigned short cur_text = 0, cur_data = 0, *cur;
+        FILE *dest;
+        unsigned short base;
+        int foldD = seg_fold == SEG_DATA;
+        int foldT = seg_fold == SEG_TEXT;
+        int ist;
 
         for (obj = objects; obj; obj = obj->next) {
             obj->fp = fopen(obj->path, "rb");
             if (obj->fp == NULL)
                 error2("cannot reopen", obj->path);
 
-            if (seg_fold == SEG_DATA) {
-                /* every section into data, [text][data][bss] per object */
-                if (obj->text_size) {
-                    if (obj->text_off < cur_data)
-                        error("objects out of address order (data)");
-                    write_zeros(datafp, obj->text_off - cur_data);
-                    copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
-                                 data_base + obj->text_off, 0, 1, datafp,
-                                 obj->text_off);
-                    cur_data = obj->text_off + obj->text_size;
+            if (obj->text_size) {
+                if (foldD) {
+                    cur = &cur_data;
+                    dest = datafp;
+                    base = data_base;
+                    ist = 0;
+                } else {
+                    cur = &cur_text;
+                    dest = outfp;
+                    base = text_base;
+                    ist = 1;
                 }
-                if (obj->data_size) {
-                    if (obj->data_off < cur_data)
-                        error("objects out of address order (data)");
-                    write_zeros(datafp, obj->data_off - cur_data);
-                    copy_segment(obj, 16 + obj->text_size, obj->data_size,
-                                 obj->dataRelocOff, data_base + obj->data_off,
-                                 0, 0, datafp, obj->data_off);
-                    cur_data = obj->data_off + obj->data_size;
+                if (obj->text_off < *cur)
+                    ordererr(foldD);
+                write_zeros(dest, obj->text_off - *cur);
+                copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
+                             base + obj->text_off, ist, 1, dest,
+                             obj->text_off);
+                *cur = obj->text_off + obj->text_size;
+            }
+            if (obj->data_size) {
+                if (foldT) {
+                    cur = &cur_text;
+                    dest = outfp;
+                    base = text_base;
+                    ist = 1;
+                } else {
+                    cur = &cur_data;
+                    dest = datafp;
+                    base = data_base;
+                    ist = 0;
                 }
-                /* bss rides as zeros in the gaps the trailing pass fills */
-            } else if (seg_fold == SEG_TEXT) {
-                /* every section into text, [text][data][bss] per object */
-                if (obj->text_size) {
-                    if (obj->text_off < cur_text)
-                        error("objects out of address order (text)");
-                    write_zeros(outfp, obj->text_off - cur_text);
-                    copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
-                                 text_base + obj->text_off, 1, 1, outfp,
-                                 obj->text_off);
-                    cur_text = obj->text_off + obj->text_size;
-                }
-                if (obj->data_size) {
-                    if (obj->data_off < cur_text)
-                        error("objects out of address order (text)");
-                    write_zeros(outfp, obj->data_off - cur_text);
-                    copy_segment(obj, 16 + obj->text_size, obj->data_size,
-                                 obj->dataRelocOff, text_base + obj->data_off,
-                                 1, 0, outfp, obj->data_off);
-                    cur_text = obj->data_off + obj->data_size;
-                }
-                /* bss rides as zeros in the gaps the trailing pass fills */
-            } else {
-                if (obj->text_size) {
-                    if (obj->text_off < cur_text)
-                        error("objects out of address order (text)");
-                    write_zeros(outfp, obj->text_off - cur_text);
-                    copy_segment(obj, 16, obj->text_size, obj->textRelocOff,
-                                 text_base + obj->text_off, 1, 1, outfp,
-                                 obj->text_off);
-                    cur_text = obj->text_off + obj->text_size;
-                }
-                if (obj->data_size) {
-                    if (obj->data_off < cur_data)
-                        error("objects out of address order (data)");
-                    write_zeros(datafp, obj->data_off - cur_data);
-                    copy_segment(obj, 16 + obj->text_size, obj->data_size,
-                                 obj->dataRelocOff, data_base + obj->data_off,
-                                 0, 0, datafp, obj->data_off);
-                    cur_data = obj->data_off + obj->data_size;
-                }
+                if (obj->data_off < *cur)
+                    ordererr(!foldT);
+                write_zeros(dest, obj->data_off - *cur);
+                copy_segment(obj, 16 + obj->text_size, obj->data_size,
+                             obj->dataRelocOff, base + obj->data_off,
+                             ist, 0, dest, obj->data_off);
+                *cur = obj->data_off + obj->data_size;
             }
 
             fclose(obj->fp);
@@ -3438,16 +3746,9 @@ pass2_output()
      * bss precedes, and appended it would land past that object.
      */
     if (!rflag && total_bss) {
-        int m;
-
         if (fseek(datafp, (long)bss_base - (long)data_base, SEEK_SET) != 0)
             error("seek error");
-        memset(xferbuf, 0, sizeof(xferbuf));
-        for (n = total_bss; n > 0; n -= m) {
-            m = n > sizeof(xferbuf) ? sizeof(xferbuf) : n;
-            if (fwrite(xferbuf, 1, m, datafp) != m)
-                error("write error");
-        }
+        write_zeros(datafp, total_bss);
     }
 
     /* and now the data, onto the end of the text */
@@ -3463,42 +3764,31 @@ pass2_output()
         struct symbol *s;
         int i;
         unsigned char type;
+        unsigned char ebuf[18];
+        char *np;
 
         for (s = symbols; s; s = s->next) {
             /* warn if symbol name will be truncated */
             if (strlen(s->name) > symlen) {
-                fprintf(stderr, "ld: symbol truncated: %s\n", s->name);
+                ldfmt_err("ld: symbol truncated: %s\n", s->name);
             }
             /* symbol entry: value, type, name */
-            write_word(s->value);
+            ebuf[0] = s->value;
+            ebuf[1] = s->value >> 8;
             /* encode segment in type byte */
-            switch (s->seg) {
-            case SEG_ABS:  type = 0x04 | 0x08; break;
-            case SEG_TEXT: type = 0x05 | 0x08; break;
-            case SEG_DATA: type = 0x06 | 0x08; break;
-            case SEG_BSS:  type = 0x07 | 0x08; break;
-            default:       type = 0x08; break;
-            }
-            /*
-             * Carry the calling-convention bits through a -r link.
-             * The segment alone rebuilt this byte, so an object folded
-             * by "-ld -r" (the kernel's low.o and the rest) lost the
-             * callee's two bits and the final link then refused every
-             * marked call to a function defined in that module.
-             */
+            if (s->seg >= SEG_TEXT && s->seg <= SEG_BSS)
+                type = 0x08 | (s->seg + 4);
+            else if (s->seg == SEG_ABS)
+                type = 0x0c;
+            else
+                type = 0x08;
             type |= s->type & (SF_ARG8 | SF_RET8);
-            write_byte(type);
-            /*
-             * The field in the object file is fixed width and the
-             * name is not any more, so the zeroes that used to come
-             * free out of a padded array get written here.
-             */
-            {
-                register char *np = s->name;
-
-                for (i = 0; i < symlen; i++)
-                    write_byte(*np ? *np++ : 0);
-            }
+            ebuf[2] = type;
+            np = s->name;
+            for (i = 0; i < symlen; i++)
+                ebuf[3 + i] = *np ? *np++ : 0;
+            if (fwrite(ebuf, 1, symlen + 3, outfp) != symlen + 3)
+                error("write error");
         }
     }
 
@@ -3524,28 +3814,28 @@ print_map()
     struct object *obj;
     struct symbol *s;
 
-    fprintf(stderr, "\nLoad map:\n");
-    fprintf(stderr, "  text: 0x%04x - 0x%04x (%d bytes)\n",
+    errs("\nLoad map:\n");
+    ldfmt_err("  text: 0x%04x - 0x%04x (%d bytes)\n",
             text_base, text_base + total_text - 1, total_text);
-    fprintf(stderr, "  data: 0x%04x - 0x%04x (%d bytes)\n",
+    ldfmt_err("  data: 0x%04x - 0x%04x (%d bytes)\n",
             data_base,
             data_base + total_data - 1, total_data);
-    fprintf(stderr, "  bss:  0x%04x - 0x%04x (%d bytes)\n",
+    ldfmt_err("  bss:  0x%04x - 0x%04x (%d bytes)\n",
             bss_base,
             bss_base + total_bss - 1, total_bss);
 
-    fprintf(stderr, "\nObjects:\n");
+    errs("\nObjects:\n");
     for (obj = objects; obj; obj = obj->next) {
-        fprintf(stderr, "  %-20s text@%04x data@%04x bss@%04x\n",
+        ldfmt_err("  %-20s text@%04x data@%04x bss@%04x\n",
                 obj->name,
                 text_base + obj->text_off,
                 data_base + obj->data_off,
                 bss_base + obj->bss_off);
     }
 
-    fprintf(stderr, "\nSymbols:\n");
+    errs("\nSymbols:\n");
     for (s = symbols; s; s = s->next) {
-        fprintf(stderr, "  %04x %c %s\n",
+        ldfmt_err("  %04x %c %s\n",
                 s->value,
                 s->seg == SEG_TEXT ? 'T' :
                 s->seg == SEG_DATA ? 'D' :
@@ -3568,14 +3858,10 @@ char *s;
 char *p;
 {
     while (*p) {
-        char a = *s++, b = *p++;
-
-        if (a >= 'a' && a <= 'z')
-            a -= 'a' - 'A';
-        if (b >= 'a' && b <= 'z')
-            b -= 'a' - 'A';
-        if (a != b)
+        if ((*s | 32) != (*p | 32))
             return 0;
+        s++;
+        p++;
     }
     return 1;
 }
@@ -3595,13 +3881,13 @@ char *s;
     }
 
     while (*s) {
+        char c = *s;
+
         val *= base;
-        if (*s >= '0' && *s <= '9')
-            val += *s - '0';
-        else if (base == 16 && *s >= 'a' && *s <= 'f')
-            val += *s - 'a' + 10;
-        else if (base == 16 && *s >= 'A' && *s <= 'F')
-            val += *s - 'A' + 10;
+        if (c >= '0' && c <= '9')
+            val += c - '0';
+        else if (base == 16 && (c | 32) >= 'a' && (c | 32) <= 'f')
+            val += (c | 32) - 'a' + 10;
         else
             error2("bad address", s);
         s++;
@@ -3736,6 +4022,22 @@ int is_ar;
     }
 }
 
+static char *
+posarg(arg, eq, argv, ip, argc)
+char *arg;
+int eq;
+char **argv;
+int *ip;
+int argc;
+{
+    if (arg[eq] == '=')
+        return &arg[eq + 1];
+    if (++*ip < argc)
+        return argv[*ip];
+    usage();
+    return 0;
+}
+
 int
 main(argc, argv)
 int argc;
@@ -3743,7 +4045,6 @@ char **argv;
 {
     int i;
     char *arg;
-    int nfiles = 0;
     struct infile *f;
     int added, pass;
 
@@ -3859,13 +4160,11 @@ char **argv;
                     libname[k++] = 'A';
                     libname[k] = 0;
                     add_infile(libname, 1);
-                    nfiles++;
 #else
                     char *libpath = findlib(&arg[2]);
                     if (libpath == 0)
                         error2("library not found", &arg[2]);
                     add_infile(libpath, is_archive(libpath));
-                    nfiles++;
 #endif
                 } else {
                     usage();
@@ -3874,32 +4173,16 @@ char **argv;
 
             case 'T':
                 /* -Ttext, -Tdata, -Tbss */
-                if (ci_prefix(&arg[2], "text")) {
-                    if (arg[6] == '=')
-                        text_base = parse_addr(&arg[7]);
-                    else if (++i < argc)
-                        text_base = parse_addr(argv[i]);
-                    else
-                        usage();
-                } else if (ci_prefix(&arg[2], "data")) {
-                    if (arg[6] == '=')
-                        data_base = parse_addr(&arg[7]);
-                    else if (++i < argc)
-                        data_base = parse_addr(argv[i]);
-                    else
-                        usage();
+                if (ci_prefix(&arg[2], "text"))
+                    text_base = parse_addr(posarg(arg, 6, argv, &i, argc));
+                else if (ci_prefix(&arg[2], "data")) {
+                    data_base = parse_addr(posarg(arg, 6, argv, &i, argc));
                     data_set = 1;
                 } else if (ci_prefix(&arg[2], "bss")) {
-                    if (arg[5] == '=')
-                        bss_base = parse_addr(&arg[6]);
-                    else if (++i < argc)
-                        bss_base = parse_addr(argv[i]);
-                    else
-                        usage();
+                    bss_base = parse_addr(posarg(arg, 5, argv, &i, argc));
                     bss_set = 1;
-                } else {
+                } else
                     usage();
-                }
                 break;
 
             case 'S':
@@ -3924,11 +4207,10 @@ char **argv;
         } else {
             /* input file - check if archive or object */
             add_infile(arg, is_archive(arg));
-            nfiles++;
         }
     }
 
-    if (nfiles == 0)
+    if (!infiles)
         usage();
 
     /* process input files, handling archives specially */
@@ -3977,7 +4259,7 @@ char **argv;
         }
         pass++;
         if (verbose && added) {
-            printf("archive pass %d: added %d objects\n", pass, added);
+            ldfmt_out("archive pass %d: added %d objects\n", pass, added);
         }
     } while (added > 0 && has_undefined());
 
