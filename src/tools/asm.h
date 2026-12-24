@@ -115,6 +115,7 @@ void wrall(int, char *, int);
 void say(char *);
 void errs(char *);
 void sayint(int);
+void saywhere(void);
 char *putdec(char *, int);
 char *putdecw(char *, int, int);
 char *puthex(char *, unsigned, int);

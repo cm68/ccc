@@ -105,6 +105,17 @@ char *s;
     wrall(2, s, strlen(s));
 }
 
+void
+fail(msg, arg)
+char *msg;
+char *arg;
+{
+    say(msg);
+    say(arg);
+    say("\n");
+    exit(1);
+}
+
 #ifdef CCC
 extern long seekraw(int, unsigned, int);
 #endif
@@ -155,18 +166,14 @@ char *p;
 unsigned n;
 int w;
 {
-    char tmp[8];
-    int i = 0, d;
+    char *d = "0123456789abcdef";
+    int i;
 
-    do {
-        d = n & 15;
-        tmp[i++] = d < 10 ? '0' + d : 'a' + d - 10;
+    for (i = w - 1; i >= 0; i--) {
+        p[i] = d[n & 15];
         n >>= 4;
-    } while (n);
-    while (i < w)
-        tmp[i++] = '0';
-    while (i > 0)
-        *p++ = tmp[--i];
+    }
+    p += w;
     *p = 0;
     return p;
 }
@@ -180,6 +187,15 @@ int n;
 
     p = putdec(b, n);
     wrall(OUTFD, b, p - b);
+}
+
+void
+saywhere()
+{
+    say(infile);
+    say(":");
+    sayint(lineNum);
+    say(" ");
 }
 
 static char outb[128];
@@ -266,12 +282,9 @@ usage()
 {
 	errs("usage: ");
 	errs(progname);
-	errs(" [-vmn98l] [ -o <objectfile> ] [<sourcefile>]\n");
-	errs("\t-v\tincrease verbosity\n");
+	errs(" [-vmn98l] [ -o <objectfile> ] [<sourcefile>]\n\t-v\tincrease verbosity\n");
 	errs("\t-l\twrite a listing (<source>.lst): address, bytes, source, symbols\n");
-	errs("\t-9\t9 character symbol names (default 15)\n");
-	errs("\t-8\t8080 mode (no jp->jr relaxation)\n");
-	errs("\t-n\tno timeout\n");
+	errs("\t-9\t9 character symbol names (default 15)\n\t-8\t8080 mode (no jp->jr relaxation)\n\t-n\tno timeout\n");
 	exit(1);
 }
 
@@ -485,18 +498,6 @@ consume()
 }
 
 /*
- * reset input state for new pass
- */
-void
-io_reset()
-{
-    saw_eof = 0;
-    lineptr = (unsigned char *)"";
-    inptr = 0;
-    limit = 0;
-}
-
-/*
  * if looking at whitespace, skip it
  */
 unsigned char
@@ -655,7 +656,7 @@ digits:
         val *= base;
         c = *s | 0x20;
         d = c - '0';
-        if ((base == 16) && (d > 9))
+        if (d > 9)
             d -= ('a' - '0') - 10;
         if ((d >= base) || (d < 0)) {
             gripe("numeric digit out of range");
@@ -674,10 +675,7 @@ void
 gripe(msg)
 char *msg;
 {
-	say(infile);
-	say(":");
-	sayint(lineNum);
-	say(" ");
+	saywhere();
 	say(msg);
 	say("\n");
 	say((char *)linebuf);
@@ -689,10 +687,7 @@ gripe2(msg, arg)
 char *msg;
 char *arg;
 {
-	say(infile);
-	say(":");
-	sayint(lineNum);
-	say(" ");
+	saywhere();
 	say(msg);
 	say(arg);
 	say("\n");
@@ -711,6 +706,58 @@ char *name;
         return -1;
     close(fd);
     return open(name, O_RDWR);
+}
+
+static char *
+repl_ext(name, ext)
+char *name;
+char *ext;
+{
+    char *d = malloc(strlen(name) + 5);
+    char *s;
+
+    strcpy(d, name);
+    s = strrchr(d, '.');
+    if (!s)
+        s = &d[strlen(d)];
+    strcpy(s, ext);
+    return d;
+}
+
+#ifdef CPM
+#define TMPI "ASZ$$$I.TMP"
+#define TMPM "ASZ$$$M.TMP"
+#define TMPR "ASZ$$$R.TMP"
+#else
+#define TMPI "/tmp/atmi"
+#define TMPM "/tmp/atm"
+#define TMPR "/tmp/arl"
+#endif
+
+static int
+opentmp(name, msg)
+char *name;
+char *msg;
+{
+    int fd;
+
+#ifdef CPM
+    strcpy(tmpbuf, name);
+#else
+    {
+        char *p = tmpbuf;
+
+        while (*name)
+            *p++ = *name++;
+        putdec(p, getpid());
+    }
+#endif
+    if ((fd = mktmp(tmpbuf)) < 0)
+        fail(msg, tmpbuf);
+#ifndef CPM
+    unlink(tmpbuf);
+#endif
+    return fd;
 }
 
 int
@@ -787,35 +834,15 @@ char **argv;
 
     if (infile) {
         infd = open(infile, O_RDONLY);
-		if (infd < 0) {
-            say("cannot open source file ");
-            say(infile);
-            say("\n");
-            exit(1);
-        }
-        if (!outfile) {
-            outfile = malloc(strlen(infile)+2);
-            strcpy(outfile, infile);
-            s = strrchr(outfile, '.');
-            if (!s) {
-                s = &outfile[strlen(outfile)];
-            }
-            strcpy(s, ".o");
-        }
+		if (infd < 0)
+            fail("cannot open source file ", infile);
+        if (!outfile)
+            outfile = repl_ext(infile, ".o");
         if (l_flag) {
-            char *lst = malloc(strlen(infile) + 5);
-            strcpy(lst, infile);
-            s = strrchr(lst, '.');
-            if (!s)
-                s = &lst[strlen(lst)];
-            strcpy(s, ".lst");
+            char *lst = repl_ext(infile, ".lst");
             lstfd = creat(lst, 0666);
-            if (lstfd < 0) {
-                say("cannot open listing file ");
-                say(lst);
-                say("\n");
-                exit(1);
-            }
+            if (lstfd < 0)
+                fail("cannot open listing file ", lst);
         }
     } else {
         /* no filename specified - use stdin */
@@ -823,21 +850,7 @@ char **argv;
         infd = 0;
         if (!outfile)
             outfile = "a.out";
-#ifdef CPM
-        strcpy(tmpbuf, "ASZ$$$I.TMP");
-#else
-        strcpy(tmpbuf, "/tmp/atmi");
-        putdec(tmpbuf + 10, getpid());
-#endif
-        if ((inbuffd = mktmp(tmpbuf)) < 0) {
-            say("cannot open tmp input buffer file ");
-            say(tmpbuf);
-            say("\n");
-            exit(1);
-        }
-#ifndef CPM
-        unlink(tmpbuf);
-#endif
+        inbuffd = opentmp(TMPI, "cannot open tmp input buffer file ");
     }
 
 
@@ -849,44 +862,11 @@ char **argv;
 	}
 #endif
 
-#ifdef CPM
-	strcpy(tmpbuf, "ASZ$$$M.TMP");
-#else
-	strcpy(tmpbuf, "/tmp/atm");
-	putdec(tmpbuf + 9, getpid());
-#endif
-    if ((tmpfd = mktmp(tmpbuf)) < 0) {
-        say("cannot open tmp file ");
-        say(tmpbuf);
-        say("\n");
-        exit(1);
-    }
-#ifndef CPM
-    unlink(tmpbuf);
-#endif
+	tmpfd = opentmp(TMPM, "cannot open tmp file ");
+    relfd = opentmp(TMPR, "cannot open tmp file ");
 
-#ifdef CPM
-    strcpy(tmpbuf, "ASZ$$$R.TMP");
-#else
-    strcpy(tmpbuf, "/tmp/arl");
-    putdec(tmpbuf + 9, getpid());
-#endif
-    if ((relfd = mktmp(tmpbuf)) < 0) {
-        say("cannot open tmp file ");
-        say(tmpbuf);
-        say("\n");
-        exit(1);
-    }
-#ifndef CPM
-    unlink(tmpbuf);
-#endif
-
-    if ((outfd = creat(outfile, 0666)) < 0) {
-        say("cannot create output file ");
-        say(outfile);
-        say("\n");
-        exit(1);
-    }
+    if ((outfd = creat(outfile, 0666)) < 0)
+        fail("cannot create output file ", outfile);
 
     assemble();
 
