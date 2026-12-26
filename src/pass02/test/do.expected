@@ -1,0 +1,16 @@
+# 1 "do.c"
+int main ( ) {
+    int i ;
+    i = 0 ;
+__D1T: ;
+    {
+        i = i + 1 ;
+    }
+__D1C: ;
+    if ( i < 10 ) {
+        goto __D1T ;
+# 9 "do.c"
+    }
+__D1B: ;
+    return i ;
+}

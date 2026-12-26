@@ -1,0 +1,19 @@
+# 1 "multiline_for.c"
+int main ( ) {
+    int i ;
+    int x ;
+    i = 0 ;
+__F1T: ;
+    if ( ! ( i < 10 ) ) {
+        goto __F1B ;
+    }
+    {
+        x = i ;
+# 11 "multiline_for.c"
+    }
+__F1C: ;
+    i = i + 1 ;
+    goto __F1T ;
+__F1B: ;
+    return x ;
+}

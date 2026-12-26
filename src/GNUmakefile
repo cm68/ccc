@@ -34,7 +34,7 @@ SUBMAKE = $(MAKE) CC=$(CC) TOP=$(TOP)
 
 # Host: what runs on the build machine, installed into unix/.  ccclib
 # comes first because the four passes link against its host archive.
-HOSTDIRS = ccclib cpp pass1 pass2 peep tools
+HOSTDIRS = ccclib cpp pass02 pass1 c02 pass2 c12 peep peep2 tools
 # tabled: cpm3
 
 # Target: the Z80 runtime, compiled by the compiler the host phase
@@ -69,7 +69,7 @@ install: all
 # Micronix binaries.  tools is in this list and the four passes are
 # not enough without it - a root holding c0 and c1 but no driver, no
 # assembler and no linker cannot compile anything.
-MXDIRS = cpp pass1 pass2 peep tools
+MXDIRS = cpp pass02 pass1 c02 pass2 c12 peep peep2 tools
 micronix: all
 	@for d in $(MXDIRS); do $(SUBMAKE) -C $$d mx-install || exit 1; done
 
@@ -91,7 +91,7 @@ selfcheck: cpm
 # whether or not CP/M is in the build lists today.  A cleanup list
 # that tracks the build list leaves droppings behind exactly when a
 # component is switched off, which is when nobody is looking.
-ALLDIRS = ccclib cpp pass1 pass2 peep tools cpm3 libc libcpm libu libfloat include
+ALLDIRS = ccclib cpp pass02 pass1 c02 pass2 c12 peep peep2 tools cpm3 libc libcpm libu libfloat include
 
 clean:
 	@for d in $(ALLDIRS); do $(SUBMAKE) -C $$d clean; done

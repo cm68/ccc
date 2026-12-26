@@ -365,7 +365,7 @@ usage(void)
     printf("  -n             Print commands without executing (dry run)\n");
     printf("  -C <flags>     Pass -v <flags> to cpp\n");
     printf("  -1 <flags>     Pass -v <flags> to pass1 (c0)\n");
-    printf("  -2 <flags>     Pass -v <flags> to pass2 (c1)\n");
+    printf("  -2             Use Z280 code generation\n");
     exit(1);
 #endif
 }
@@ -797,6 +797,7 @@ main(int argc, char **argv)
     int nine_char = 0;       /* -9: use 9-char symbols */
     int use_prep = 0;        /* -H: use .i file for pass1 instead of .x */
     int optimize = 0;        /* -O: run the peephole over c1's assembly */
+    int z280 = 0;            /* -2: Z280 variant passes/runtime */
 
     /*
      * -m: which system the output runs on.  It selects the runtime
@@ -1045,20 +1046,8 @@ main(int argc, char **argv)
             argc--;
             argv++;
         } else if (strcmp(argv[0], "-2") == 0) {
-            /* Pass -v <flags> to pass2 */
-            argc--;
-            argv++;
-            if (argc == 0) {
-                fprintf(stderr, "Error: -2 requires an argument\n");
-                usage();
-            }
-            if (cc2_base_argc >= MAX_ARGS - 1) {
-                fprintf(stderr, "Error: too many arguments\n");
-                rmtmps();
-                exit(1);
-            }
-            cc2_base[cc2_base_argc++] = "-v";
-            cc2_base[cc2_base_argc++] = argv[0];
+            /* Z280 code generation variant */
+            z280 = 1;
             argc--;
             argv++;
         } else if (argv[0][0] == '-' && argv[0][1] == 'l') {
@@ -1110,11 +1099,30 @@ main(int argc, char **argv)
     }
 
     /*
+     * Pick the Z280 variant pass names.  The preprocessor and AST
+     * printer are the same sources under their -2 names; c0/c1/peep
+     * are the divergent Z280 passes.
+     */
+    if (z280) {
+        sprintf(cpp_path, "%s/pass02", libexecdir);
+        sprintf(cc1_path, "%s/c02", libexecdir);
+        sprintf(cc2_path, "%s/c12", libexecdir);
+        sprintf(peep_path, "%s/peep2", libexecdir);
+        cpp_base[0] = cpp_path;
+        cc1_base[0] = cc1_path;
+        cc2_base[0] = cc2_path;
+    }
+
+    /*
      * Now that -m is known, resolve the runtime.  libc and libccc are
      * system-independent and are in both trees; the system-call layer
      * and the startup object are not, so they are named per target.
      */
     cpm_target = (strcmp(target, "cpm") == 0);
+    if (z280 && cpm_target) {
+        fprintf(stderr, "Error: -2 is not supported for the CP/M target\n");
+        exit(1);
+    }
     sprintf(libc_path, "%s/libc.a", libdir);
     /*
      * The headers do not live beside the passes on a Unix, they live
@@ -1139,6 +1147,11 @@ main(int argc, char **argv)
     if (cpm_target) {
         sprintf(libu_path, "%s/libcpm.a", libdir);
         sprintf(chdr_path, "%s/crtcpm.o", libdir);
+    } else if (z280) {
+        sprintf(libc_path, "%s/libc2.a", libdir);
+        sprintf(sysinc_path, "-i%s%s", libdir, INCSUF);
+        sprintf(libu_path, "%s/libu2.a", libdir);
+        sprintf(chdr_path, "%s/crt02.o", libdir);
     } else {
         sprintf(libu_path, "%s/libu.a", libdir);
         sprintf(chdr_path, "%s/crt0.o", libdir);
@@ -1400,10 +1413,13 @@ main(int argc, char **argv)
 
         /* Assemble to .o */
         as_args[0] = asm_path;
-        as_args[1] = "-o";
-        as_args[2] = obj_file;
-        as_args[3] = asm_file;
-        as_args[4] = NULL;
+        j = 1;
+        if (z280)
+            as_args[j++] = "-2";
+        as_args[j++] = "-o";
+        as_args[j++] = obj_file;
+        as_args[j++] = asm_file;
+        as_args[j] = NULL;
 
         if (print_cmds || no_exec)
             printCommand(as_args);
@@ -1457,10 +1473,18 @@ main(int argc, char **argv)
         if (!no_exec) printf("=== Assembling %s ===\n", src);
 
         as_args[0] = asm_path;
-        as_args[1] = "-o";
-        as_args[2] = obj_file;
-        as_args[3] = src;
-        as_args[4] = NULL;
+        if (z280) {
+            as_args[1] = "-2";
+            as_args[2] = "-o";
+            as_args[3] = obj_file;
+            as_args[4] = src;
+            as_args[5] = NULL;
+        } else {
+            as_args[1] = "-o";
+            as_args[2] = obj_file;
+            as_args[3] = src;
+            as_args[4] = NULL;
+        }
 
         if (print_cmds || no_exec)
             printCommand(as_args);

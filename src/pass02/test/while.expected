@@ -1,0 +1,16 @@
+# 1 "while.c"
+int main ( ) {
+    int i ;
+    i = 0 ;
+__W1T: ;
+    if ( ! ( i < 10 ) ) {
+        goto __W1B ;
+    }
+    {
+        i = i + 1 ;
+    }
+# 8 "while.c"
+    goto __W1T ;
+__W1B: ;
+    return i ;
+}

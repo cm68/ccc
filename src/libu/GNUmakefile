@@ -40,7 +40,15 @@ CSRCS = signal.c lseek.c seek.c rename.c \
 BUILD = z80
 OBJS = $(addprefix $(BUILD)/,$(SRCS:.s=.o) $(CSRCS:.c=.o))
 
-all: $(BUILD)/$(ARCHIVE) $(BUILD)/crt0.o
+#
+# Z280 variant of the system-call layer and startup object.
+#
+ZBUILD = z280
+ZOBJS = $(addprefix $(ZBUILD)/,$(SRCS:.s=.o) $(CSRCS:.c=.o))
+ZARCHIVE = libu2.a
+
+all: $(BUILD)/$(ARCHIVE) $(BUILD)/crt0.o \
+     $(ZBUILD)/$(ZARCHIVE) $(ZBUILD)/crt02.o
 
 # Rebuilt when the compiler changes: these objects exist to be run,
 # and a codegen fix that leaves stale ones behind reads as a fix that
@@ -57,21 +65,39 @@ $(BUILD)/$(ARCHIVE): $(OBJS)
 	rm -f $@
 	$(LIB) -cr $@ $(OBJS)
 
+$(ZBUILD)/%.o: %.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../$<
+
+$(ZBUILD)/%.o: %.s
+	@mkdir -p $(ZBUILD)
+	$(AS) -2 $< -o $@
+
+$(ZBUILD)/$(ZARCHIVE): $(ZOBJS)
+	rm -f $@
+	$(LIB) -cr $@ $(ZOBJS)
+
 # The Micronix startup object.  Linked by name, not pulled from the
 # archive, so it is built beside it rather than into it.
 $(BUILD)/crt0.o: crt0.s
 	@mkdir -p $(BUILD)
 	$(AS) $< -o $@
 
+$(ZBUILD)/crt02.o: crt0.s
+	@mkdir -p $(ZBUILD)
+	$(AS) -2 $< -o $@
+
 target-install: all
 	@mkdir -p $(MXDIR)/lib $(CPMDIR)/lib $(HOSTDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(BUILD)/crt0.o $(MXDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(BUILD)/crt0.o $(CPMDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(BUILD)/crt0.o $(HOSTDIR)/lib
+	$(INSTALL) $(ZBUILD)/$(ZARCHIVE) $(ZBUILD)/crt02.o $(MXDIR)/lib
+	$(INSTALL) $(ZBUILD)/$(ZARCHIVE) $(ZBUILD)/crt02.o $(HOSTDIR)/lib
 install: target-install
 
 clean:
-	rm -rf $(BUILD) zc3 ccc
+	rm -rf $(BUILD) $(ZBUILD) zc3 ccc
 	rm -f $(CRUFT) $(CRUFTASMGEN)
 
 clobber: clean

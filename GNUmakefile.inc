@@ -192,7 +192,9 @@ SIZE    = $(HOSTDIR)/bin/mxsize
 # I relinked the same bad objects each time and read the unchanged
 # failure as an alibi.
 CCDEP   = $(HOSTLIBEXEC)/pass0 $(HOSTLIBEXEC)/c0 \
-	  $(HOSTLIBEXEC)/c1 $(HOSTLIBEXEC)/peep $(HOSTLIBEXEC)/asz
+	  $(HOSTLIBEXEC)/c1 $(HOSTLIBEXEC)/peep $(HOSTLIBEXEC)/asz \
+	  $(HOSTLIBEXEC)/pass02 $(HOSTLIBEXEC)/c02 \
+	  $(HOSTLIBEXEC)/c12 $(HOSTLIBEXEC)/peep2
 
 
 # ---------------------------------------------------------------

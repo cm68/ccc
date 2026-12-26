@@ -97,7 +97,16 @@ CSRCS = \
 BUILD = z80
 OBJS = $(addprefix $(BUILD)/,$(SRCS:.s=.o) $(CSRCS:.c=.o))
 
-all: $(BUILD)/$(ARCHIVE)
+#
+# Z280 variant: the same sources, with csv2.s replacing csv.s for the
+# SP-relative frame helpers.
+#
+ZBUILD = z280
+ZSRCS = $(patsubst csv.s,csv2.s,$(SRCS))
+ZOBJS = $(addprefix $(ZBUILD)/,$(ZSRCS:.s=.o) $(CSRCS:.c=.o))
+ZARCHIVE = libc2.a
+
+all: $(BUILD)/$(ARCHIVE) $(ZBUILD)/$(ZARCHIVE)
 
 # Rebuilt when the compiler changes: these objects exist to be run,
 # and a codegen fix that leaves stale ones behind reads as a fix that
@@ -114,6 +123,18 @@ $(BUILD)/$(ARCHIVE): $(OBJS)
 	rm -f $@
 	$(LIB) -cr $@ $(OBJS)
 
+$(ZBUILD)/%.o: %.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../$<
+
+$(ZBUILD)/%.o: %.s
+	@mkdir -p $(ZBUILD)
+	$(AS) -2 $< -o $@
+
+$(ZBUILD)/$(ZARCHIVE): $(ZOBJS)
+	rm -f $@
+	$(LIB) -cr $@ $(ZOBJS)
+
 # Every install gets every target's runtime, because any host can
 # cross-build for any target - a Micronix machine builds .com files
 # with -m cpm and needs libcpm.a sitting beside its own libu.a.  They
@@ -124,10 +145,12 @@ target-install: all
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(MXDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(CPMDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(HOSTDIR)/lib
+	$(INSTALL) $(ZBUILD)/$(ZARCHIVE) $(MXDIR)/lib
+	$(INSTALL) $(ZBUILD)/$(ZARCHIVE) $(HOSTDIR)/lib
 install: target-install
 
 clean:
-	rm -rf $(BUILD) zc3 ccc
+	rm -rf $(BUILD) $(ZBUILD) zc3 ccc
 	rm -f $(CRUFT) $(CRUFTASMGEN)
 
 clobber: clean
