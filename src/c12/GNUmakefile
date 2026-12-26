@@ -228,15 +228,16 @@ mx-ccc: $(GENERATED)
 	for f in $(SOURCES); do \
 		b=$${f%.c}; \
 		printf "%-12s" "$$b: " ; \
-		if $(CCC) $(CCCOPT) -c -DCCC -i$(LIBSRCINC) \
+		if $(CCC) -2 $(CCCOPT) -c -DCCC -i$(LIBSRCINC) \
 			-I$(P2DIR) -I$(LIBDIR) -I$(CPPSRC) $(P2DIR)/$$f > $$b.log 2>&1 \
 			&& [ -f $$b.o ]; then \
 			echo ok; \
 		else echo FAIL; cat $$b.log; exit 1; fi \
 	done
 	cd mxccc && $(LD) -s -o c12.mx -Ttext=0x100 \
-		$(MXDIR)/lib/crt0.o $$(ls *.o 2>/dev/null) \
-		-L$(MXDIR)/lib -lccc -lc -lu -lc
+		$(MXDIR)/lib/crt02.o $$(ls *.o 2>/dev/null) \
+		$(MXDIR)/lib/libccc2.a $(MXDIR)/lib/libc2.a \
+		$(MXDIR)/lib/libu2.a $(MXDIR)/lib/libc2.a
 	@$(SIZE) mxccc/c12.mx
 
 # The self-hosted pass, installed into destmicronix/libexec under the

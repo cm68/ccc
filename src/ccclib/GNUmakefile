@@ -38,6 +38,7 @@ HEADERS = libutil.h format.h astuse.h
 
 ARCHIVE = libccc.a
 Z80DIR = z80
+Z280DIR = z280
 
 # ---- host --------------------------------------------------------
 
@@ -82,11 +83,27 @@ $(Z80DIR)/$(ARCHIVE): $(Z80DIR)/libutil.o $(Z80DIR)/fmtlong.o
 
 z80: $(Z80DIR)/$(ARCHIVE)
 
-target-install: z80 man-install
+$(Z280DIR)/libutil.o: libutil.c $(HEADERS) $(CCDEP)
+	@mkdir -p $(Z280DIR)
+	cd $(Z280DIR) && $(CCC) -2 -O -I.. -I../../include -c ../libutil.c
+
+$(Z280DIR)/fmtlong.o: fmtlong.c $(HEADERS) $(CCDEP)
+	@mkdir -p $(Z280DIR)
+	cd $(Z280DIR) && $(CCC) -2 -O -I.. -I../../include -c ../fmtlong.c
+
+$(Z280DIR)/libccc2.a: $(Z280DIR)/libutil.o $(Z280DIR)/fmtlong.o
+	rm -f $@
+	$(LIB) -cr $@ $(Z280DIR)/libutil.o $(Z280DIR)/fmtlong.o
+
+z280: $(Z280DIR)/libccc2.a
+
+target-install: z80 z280 man-install
 	@mkdir -p $(MXDIR)/lib $(CPMDIR)/lib $(HOSTDIR)/lib
 	$(INSTALL) $(Z80DIR)/$(ARCHIVE) $(MXDIR)/lib
 	$(INSTALL) $(Z80DIR)/$(ARCHIVE) $(CPMDIR)/lib
 	$(INSTALL) $(Z80DIR)/$(ARCHIVE) $(HOSTDIR)/lib
+	$(INSTALL) $(Z280DIR)/libccc2.a $(MXDIR)/lib
+	$(INSTALL) $(Z280DIR)/libccc2.a $(HOSTDIR)/lib
 
 # The manual goes with what it documents.  A library installed into a
 # Micronix tree without its pages is only half shipped.  man(1) on that
@@ -98,7 +115,7 @@ man-install:
 
 clean:
 	rm -f $(OBJECTS) $(ARCHIVE) $(CRUFT) $(CRUFTASM)
-	rm -rf $(Z80DIR) zc3 ccc
+	rm -rf $(Z80DIR) $(Z280DIR) zc3 ccc
 
 clobber: clean
 	rm -f $(CRUFTLOG)
@@ -107,7 +124,7 @@ clobber: clean
 regression:
 	../../tests/regress.sh --filter src/ccclib/ $(REGRESS_FLAGS)
 
-.PHONY: all install z80 target-install man-install clean clobber regression
+.PHONY: all install z80 z280 target-install man-install clean clobber regression
 
 #
 # vim: tabstop=4 shiftwidth=4 noexpandtab:
