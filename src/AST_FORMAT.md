@@ -91,6 +91,16 @@ suffixes**; float and double are represented as 32-bit `l`/`L` longs. (`format.h
 `widthName()` still spells `p`, `f`, and `d` for historical dumps, but `typeSfx`
 never emits them.)
 
+Every expression node that carries a type suffix has one additional byte
+immediately after that suffix: its register-use and result-home demand, from
+`src/ccclib/astuse.h`. The low five bits name registers the expression may
+write (`AST_USE_A`, `AST_USE_HL`, `AST_USE_DE`, `AST_USE_BC`, `AST_USE_IX`);
+the top three name where its result naturally lands (`AST_RES_A`,
+`AST_RES_HL`, `AST_RES_DE`, or none for folded operands). c0 computes this
+from the expression's operation and width so c1 can select homes and spill
+decisions without repeating the analysis. Declarations and function headers
+keep their plain type suffix; only expressions carry the extra byte.
+
 ---
 
 ## Opcode values

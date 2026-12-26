@@ -34,7 +34,7 @@ ifeq ($(CC),gcc)
 OBJECTS += permalloc.o
 endif
 
-HEADERS = libutil.h format.h
+HEADERS = libutil.h format.h astuse.h
 
 ARCHIVE = libccc.a
 Z80DIR = z80
