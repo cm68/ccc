@@ -5,6 +5,9 @@
 
 include ../../GNUmakefile.inc
 
+# Host-generated .s listings in this directory use the Z280 compiler.
+HOSTASMFLAGS += -2
+
 CC = gcc
 
 LIBCCC = ../ccclib/libccc.a

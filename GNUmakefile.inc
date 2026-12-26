@@ -209,6 +209,17 @@ CCDEP   = $(HOSTLIBEXEC)/pass0 $(HOSTLIBEXEC)/c0 \
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
+#
+# Per-file host assembly listings, for inspection only.  In any source
+# directory, `make foo.s` runs the host cross compiler with the
+# peephole over foo.c and leaves foo.s beside it.  No build target
+# depends on these files.  Z280 directories append -2 to HOSTASMFLAGS.
+#
+HOSTASMFLAGS ?= -O -s -DCCC -i$(TOP)/src/include -I. \
+	-I$(TOP)/src/ccclib -I$(TOP)/src/cpp -I$(TOP)/src/include
+%.s: %.c
+	$(CCC) $(HOSTASMFLAGS) -o $@ $<
+
 # ---------------------------------------------------------------
 # What a build leaves behind, in one place.
 #
