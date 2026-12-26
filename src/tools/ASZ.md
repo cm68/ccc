@@ -1,5 +1,23 @@
 # ASZ - Z80 Assembler Reference
 
+## Options
+
+`-2` enables Z280 mode, accepting the Z280 instruction set and its
+addressing modes while keeping the same object file format.  Without
+`-2` the assembler remains Z80-only and rejects Z280-only mnemonics and
+operands.
+
+The Z280 additions include the multiply/divide instructions (`mult`,
+`multu`, `div`, `divu`, `multw`, `multuw`, `divw`, `divuw`), word
+arithmetic and I/O (`addw`, `subw`, `cpw`, `inw`, `outw`, `tsti`,
+`iniw`, `outiw`, `indw`, `outdw`, `inirw`, `otirw`, `indrw`, `otdrw`),
+control-register and user-space instructions (`ldctl`, `lda`, `ldud`,
+`ldup`, `exts`, `neg hl`, `retil`, `pcache`, masked `ei`/`di`, `im 3`),
+and the Z280 addressing modes: `(sp+dd)`, `(pc+expr)`, `(hl+ix)`,
+`(hl+iy)`, `(ix+iy)`, and the 16-bit X-mode `(hl+dd)`, `(ix+dd)`,
+`(iy+dd)`.  Displacements that fit in a signed byte use the short SX
+form where the instruction has one.
+
 ## Syntax
 
 ```

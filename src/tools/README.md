@@ -20,6 +20,7 @@ asz [-vmn98l] [-o outfile] [infile]
 | `-l` | Write a listing (`<source>.lst`): address, bytes, source, symbols |
 | `-9`, `-m` | 9-character symbol names (default 15) — the same flag |
 | `-8` | 8080 mode (disable jp->jr relaxation) |
+| `-2` | Z280 mode: assemble Z280 instructions and addressing modes |
 | `-n` | No timeout on stdin |
 | `-o file` | Output file (default: a.out or foo.s -> foo.o) |
 | `-v` | Verbose (DEBUG builds only) |
