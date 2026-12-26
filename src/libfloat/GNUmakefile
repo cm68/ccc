@@ -31,7 +31,14 @@ OBJS = $(addprefix $(BUILD)/, fcmp.o fnum.o atof.o vprintf.o fwrap.o \
 	printf.o fprintf.o sprintf.o scanf.o fscanf.o sscanf.o \
 	doprnt.o doscan.o float.o)
 
-all: $(BUILD)/$(ARCHIVE)
+# The Z280 variant, compiled and assembled with -2.  libfloat has its
+# own copies of the formatted I/O, so it needs a Z280 archive beside
+# libc2.a/libu2.a; the driver maps -lfloat to -lfloat2 under -2.
+ZBUILD = z280
+ZOBJS = $(patsubst $(BUILD)/%,$(ZBUILD)/%,$(OBJS))
+ZARCHIVE = libfloat2.a
+
+all: $(BUILD)/$(ARCHIVE) $(ZBUILD)/$(ZARCHIVE)
 
 $(BUILD)/%.o: %.c $(CCDEP)
 	@mkdir -p $(BUILD)
@@ -81,15 +88,65 @@ $(BUILD)/$(ARCHIVE): $(OBJS)
 	rm -f $@
 	$(LIB) -cr $@ $(OBJS)
 
+$(ZBUILD)/%.o: %.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../$<
+
+$(ZBUILD)/%.o: %.s
+	@mkdir -p $(ZBUILD)
+	$(AS) -2 $< -o $@
+
+$(ZBUILD)/printf.o: ../libu/printf.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libu/printf.c
+
+$(ZBUILD)/fprintf.o: ../libu/fprintf.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libu/fprintf.c
+
+$(ZBUILD)/scanf.o: ../libu/scanf.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libu/scanf.c
+
+$(ZBUILD)/fscanf.o: ../libu/fscanf.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libu/fscanf.c
+
+$(ZBUILD)/sprintf.o: ../libc/sprintf.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libc/sprintf.c
+
+$(ZBUILD)/sscanf.o: ../libc/sscanf.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libc/sscanf.c
+
+$(ZBUILD)/doprnt.o: ../libc/doprnt.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libc/doprnt.c
+
+$(ZBUILD)/doscan.o: ../libc/doscan.c $(CCDEP)
+	@mkdir -p $(ZBUILD)
+	cd $(ZBUILD) && $(CCC) -2 -O -I../../include -c ../../libc/doscan.c
+
+$(ZBUILD)/float.o: ../libc/float.s
+	@mkdir -p $(ZBUILD)
+	$(AS) -2 $< -o $@
+
+$(ZBUILD)/$(ZARCHIVE): $(ZOBJS)
+	rm -f $@
+	$(LIB) -cr $@ $(ZOBJS)
+
 target-install: all
 	@mkdir -p $(MXDIR)/lib $(CPMDIR)/lib $(HOSTDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(MXDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(CPMDIR)/lib
 	$(INSTALL) $(BUILD)/$(ARCHIVE) $(HOSTDIR)/lib
+	$(INSTALL) $(ZBUILD)/$(ZARCHIVE) $(MXDIR)/lib
+	$(INSTALL) $(ZBUILD)/$(ZARCHIVE) $(HOSTDIR)/lib
 install: target-install
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf $(BUILD) $(ZBUILD)
 	rm -f $(CRUFT) $(CRUFTASMGEN)
 
 clobber: clean
