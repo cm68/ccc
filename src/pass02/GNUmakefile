@@ -110,9 +110,10 @@ regen:
 	$(MAKE) $(GENERATED)
 
 # test/ has no Makefile of its own; runtest.sh and sweep.sh drop
-# their .x/.i/.n/.out there and it is cleaned from here.
+# their .x/.i/.n/.out there and it is cleaned from here.  asmkw.s is
+# hand-written source and must survive clean/clobber.
 clean:
-	rm -f $(OBJECTS) pass02 $(GENERATED) $(CRUFT) $(CRUFTASM)
+	rm -f $(OBJECTS) pass02 $(GENERATED) $(CRUFT) $(CRUFTASMGEN)
 	rm -f test/*.x test/*.tok test/*.nam test/*.out test/*.err
 
 clobber: clean
